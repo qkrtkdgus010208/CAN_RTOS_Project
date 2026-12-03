@@ -1,5 +1,6 @@
 TARGET := Motor_Controller
 BUILD_DIR := build
+STLINK_SERIAL ?= 066AFF504857788667213632
 
 TOOLCHAIN_DIR ?= /home/aidl/toolchain/bin
 ifneq ($(wildcard $(TOOLCHAIN_DIR)/arm-none-eabi-gcc),)
@@ -26,7 +27,7 @@ INCLUDES := \
   -IMiddlewares/Third_Party/FreeRTOS/Source/portable/GCC/ARM_CM3
 
 CFLAGS := $(CPUFLAGS) $(DEFS) $(INCLUDES) -Os -Wall -Wextra \
-          -fdata-sections -ffunction-sections -g3 -std=gnu11
+          -fdata-sections -ffunction-sections -MMD -MP -g3 -std=gnu11
 
 ASFLAGS := $(CPUFLAGS) -g3
 
@@ -38,13 +39,9 @@ LDFLAGS  := $(CPUFLAGS) -T$(LDSCRIPT) --specs=nano.specs --specs=nosys.specs \
 C_SOURCES := \
   $(wildcard Core/Src/*.c) \
   $(wildcard Drivers/STM32F1xx_HAL_Driver/Src/*.c) \
-  Middlewares/Third_Party/FreeRTOS/Source/croutine.c \
-  Middlewares/Third_Party/FreeRTOS/Source/event_groups.c \
   Middlewares/Third_Party/FreeRTOS/Source/list.c \
   Middlewares/Third_Party/FreeRTOS/Source/queue.c \
-  Middlewares/Third_Party/FreeRTOS/Source/stream_buffer.c \
   Middlewares/Third_Party/FreeRTOS/Source/tasks.c \
-  Middlewares/Third_Party/FreeRTOS/Source/timers.c \
   Middlewares/Third_Party/FreeRTOS/Source/portable/GCC/ARM_CM3/port.c \
   Middlewares/Third_Party/FreeRTOS/Source/portable/MemMang/heap_4.c
 
@@ -52,6 +49,7 @@ ASM_SOURCES := Core/Startup/startup_stm32f103rbtx.s
 
 OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(C_SOURCES)) \
            $(patsubst %.s,$(BUILD_DIR)/%.o,$(ASM_SOURCES))
+DEPS    := $(patsubst %.c,$(BUILD_DIR)/%.d,$(C_SOURCES))
 
 all: $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).bin
 
@@ -70,7 +68,12 @@ $(BUILD_DIR)/$(TARGET).elf: $(OBJECTS) $(LDSCRIPT)
 $(BUILD_DIR)/$(TARGET).bin: $(BUILD_DIR)/$(TARGET).elf
 	$(OBJCOPY) -O binary $< $@
 
+flash: $(BUILD_DIR)/$(TARGET).bin
+	st-flash --reset --serial $(STLINK_SERIAL) write $< 0x08000000
+
 clean:
 	rm -rf $(BUILD_DIR)
 
-.PHONY: all clean
+-include $(DEPS)
+
+.PHONY: all flash clean
