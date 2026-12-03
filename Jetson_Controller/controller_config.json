@@ -23,5 +23,14 @@
     "baudrate": 115200,
     "keepalive_hz": 25.0,
     "max_channel_hz": 100.0
+  },
+  "dashboard": {
+    "udp_host": "127.0.0.1",
+    "udp_port": 47800,
+    "wheel_diameter_mm": 65.0,
+    "final_drive_ratio": 1.0,
+    "max_rpm": 300.0,
+    "max_kmh": 5.0,
+    "stale_timeout_ms": 500
   }
 }

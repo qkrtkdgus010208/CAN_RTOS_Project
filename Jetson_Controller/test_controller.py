@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import os
+import socket
+import time
 import unittest
 
 from config import AppConfig
@@ -16,10 +18,30 @@ from serial_protocol import (
     SYS_CMD_PWR_ON,
     SYS_FLAG_JETSON_ESTOP,
     SYS_FLAG_WHEEL_CONNECTED,
+    RxStreamDemux,
     UsbSerialSplitSender,
     build_system_flags,
     pack_channel_packet,
     unpack_channel_packet,
+)
+from telemetry import (
+    ECU_ESTOP,
+    ECU_OFF,
+    ECU_RUN,
+    TLM_FIELD_COUNT,
+    TLM_FIELD_PWM_PCT,
+    TLM_FIELD_RPM_X10,
+    TLM_FLAG_HW_ESTOP,
+    TLM_FLAG_MOTOR_ENABLE,
+    TLM_FLAG_MOTOR_FB_FRESH,
+    TelemetrySnapshot,
+    TelemetryUdpPublisher,
+    decode_telemetry_frame,
+    decode_udp,
+    encode_udp,
+    pack_telemetry_cycle,
+    pack_telemetry_frame,
+    rpm_to_kmh,
 )
 from wheel_reader import (
     ControlCommand,
@@ -150,6 +172,113 @@ class TestJetsonController(unittest.TestCase):
             build_system_flags(cmd_estop),
             SYS_FLAG_WHEEL_CONNECTED | SYS_FLAG_JETSON_ESTOP,
         )
+
+
+class TestTelemetry(unittest.TestCase):
+    def test_telemetry_frame_roundtrip_keeps_sign(self) -> None:
+        for val in (-32768, -1234, -1, 0, 1, 2570, 32767):
+            frame = pack_telemetry_frame(TLM_FIELD_RPM_X10, val)
+            self.assertEqual(len(frame), 6)
+            self.assertEqual(decode_telemetry_frame(frame), (TLM_FIELD_RPM_X10, val))
+        bad = bytearray(pack_telemetry_frame(TLM_FIELD_RPM_X10, 100))
+        bad[3] ^= 0x10
+        self.assertIsNone(decode_telemetry_frame(bytes(bad)))
+        # Control channels are not telemetry even with a valid checksum
+        self.assertIsNone(decode_telemetry_frame(pack_channel_packet(CH_WHEEL, 5, 0)))
+
+    def test_demux_mixed_text_and_frames(self) -> None:
+        # rpm_x10 = 0x0A0A puts '\n' bytes inside the binary payload
+        cycle = pack_telemetry_cycle(0x0A0A, -42, -300, 0, 1000, ECU_RUN,
+                                     TLM_FLAG_MOTOR_ENABLE | TLM_FLAG_MOTOR_FB_FRESH)
+        stream = (
+            b"[INPUT_ECU] st=RUN en=1\r\n"
+            + cycle
+            + b"\xaa\x00garbage"              # stray SOF must be dropped, text kept
+            + b" tail\r\n"
+        )
+        demux = RxStreamDemux()
+        # Feed one byte at a time to exercise frames split across reads
+        lines, frames = [], []
+        for i in range(len(stream)):
+            ln, fr = demux.feed(stream[i : i + 1])
+            lines += ln
+            frames += fr
+        self.assertEqual(lines[0], "[INPUT_ECU] st=RUN en=1")
+        self.assertEqual(len(lines), 2)
+        self.assertIn("garbage tail", lines[1])
+        self.assertEqual([f for f, _ in frames], list(range(TLM_FIELD_COUNT)))
+        self.assertEqual(frames[TLM_FIELD_RPM_X10][1], 0x0A0A)
+        self.assertEqual(frames[TLM_FIELD_PWM_PCT][1], -42)
+
+    def test_sender_assembles_snapshot_and_ecu_power(self) -> None:
+        sender = UsbSerialSplitSender(dry_run=True)
+        sender.last_ecu_line = "[INPUT_ECU] st=RUN en=1"  # stale text says ON
+        line = sender.feed_rx_bytes(
+            pack_telemetry_cycle(-1234, -55, 400, 600, 0, ECU_OFF, 0) + b"hello\n"
+        )
+        self.assertEqual(line, "hello")
+        snap = sender.take_new_telemetry()
+        self.assertIsNotNone(snap)
+        assert snap is not None
+        self.assertAlmostEqual(snap.rpm, -123.4)
+        self.assertEqual(
+            (snap.pwm_pct, snap.steer_permille, snap.accel_permille, snap.brake_permille),
+            (-55, 400, 600, 0),
+        )
+        self.assertFalse(snap.motor_fb_fresh)
+        self.assertIsNone(sender.take_new_telemetry())
+        # Fresh binary telemetry wins over the text tag
+        self.assertFalse(sender.is_ecu_powered)
+
+        sender.feed_rx_bytes(pack_telemetry_cycle(0, 0, 0, 0, 0, ECU_ESTOP, TLM_FLAG_HW_ESTOP))
+        snap2 = sender.take_new_telemetry()
+        assert snap2 is not None
+        self.assertEqual(snap2.ecu_name, "E-STOP")
+        self.assertTrue(snap2.hw_estop)
+        self.assertTrue(sender.is_ecu_powered)
+
+        # Stale telemetry falls back to the text log
+        sender.latest_telemetry = TelemetrySnapshot(ecu_state=ECU_OFF, mono=time.monotonic() - 5.0)
+        sender.last_ecu_line = "[INPUT_ECU] st=RUN en=1"
+        self.assertTrue(sender.is_ecu_powered)
+
+    def test_rpm_to_kmh(self) -> None:
+        # 100 rpm on a 100 mm wheel: 0.1*pi m/rev * 100 rev/min * 60 = 1.885 km/h
+        self.assertAlmostEqual(rpm_to_kmh(100.0, 100.0), 1.88496, places=4)
+        self.assertAlmostEqual(rpm_to_kmh(-100.0, 100.0), -1.88496, places=4)
+        self.assertAlmostEqual(rpm_to_kmh(100.0, 100.0, final_drive_ratio=2.0), 0.94248, places=4)
+        self.assertEqual(rpm_to_kmh(100.0, 0.0), 0.0)
+
+    def test_udp_roundtrip_and_publisher(self) -> None:
+        snap = TelemetrySnapshot(rpm=-87.5, pwm_pct=-30, steer_permille=-250, accel_permille=0,
+                                 brake_permille=300, ecu_state=ECU_RUN,
+                                 flags=TLM_FLAG_MOTOR_ENABLE | TLM_FLAG_MOTOR_FB_FRESH)
+        msg = decode_udp(encode_udp(snap, kmh=-1.23, seq=9))
+        assert msg is not None
+        self.assertEqual((msg["rpm"], msg["kmh"], msg["ecu"], msg["seq"]), (-87.5, -1.23, "RUN", 9))
+        self.assertTrue(msg["motor_en"] and msg["motor_fresh"])
+        self.assertIsNone(decode_udp(b"not json"))
+        self.assertIsNone(decode_udp(b'{"v":99,"rpm":1,"kmh":1}'))
+
+        rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        rx.bind(("127.0.0.1", 0))
+        rx.settimeout(1.0)
+        pub = TelemetryUdpPublisher(port=rx.getsockname()[1], wheel_diameter_mm=100.0)
+        try:
+            pub.send(TelemetrySnapshot(rpm=100.0, ecu_state=ECU_RUN))
+            got = decode_udp(rx.recv(2048))
+        finally:
+            pub.close()
+            rx.close()
+        assert got is not None
+        self.assertAlmostEqual(got["kmh"], 1.88, places=2)
+
+    def test_dashboard_config_loaded(self) -> None:
+        cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "controller_config.json")
+        dash = AppConfig.from_json(cfg_path).dashboard
+        self.assertEqual(dash.udp_host, "127.0.0.1")
+        self.assertGreater(dash.wheel_diameter_mm, 0.0)
+        self.assertEqual(dash.stale_timeout_ms, 500)
 
 
 if __name__ == "__main__":
