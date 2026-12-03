@@ -1,0 +1,142 @@
+{
+  "captured_at": "2026-11-25T14:08:57",
+  "backend": "joydev",
+  "devices": [
+    {
+      "path": "/dev/input/js0",
+      "event_path": "/dev/input/event5",
+      "name": "LiteStar V9GEN2",
+      "vendor_id": "36e6",
+      "product_id": "4001"
+    }
+  ],
+  "axes": [
+    {
+      "device": "js0",
+      "axis_index": 0,
+      "evdev_code": 0,
+      "axis_name": "ABS_X",
+      "hw_min": -32767,
+      "hw_max": 32767,
+      "hw_center": 0.0,
+      "rest_value": 0,
+      "observed_min": -32767,
+      "observed_max": 32767,
+      "inferred_mode": "CENTER (L-/R+)",
+      "event_count": 1935
+    },
+    {
+      "device": "js0",
+      "axis_index": 1,
+      "evdev_code": 1,
+      "axis_name": "ABS_Y",
+      "hw_min": -32767,
+      "hw_max": 32767,
+      "hw_center": 0.0,
+      "rest_value": 0,
+      "observed_min": 0,
+      "observed_max": 0,
+      "inferred_mode": "CENTER (L-/R+)",
+      "event_count": 0
+    },
+    {
+      "device": "js0",
+      "axis_index": 2,
+      "evdev_code": 2,
+      "axis_name": "ABS_Z",
+      "hw_min": -32767,
+      "hw_max": 32767,
+      "hw_center": 0.0,
+      "rest_value": -32767,
+      "observed_min": -32767,
+      "observed_max": 32767,
+      "inferred_mode": "NORMAL (Min->Max)",
+      "event_count": 1666
+    },
+    {
+      "device": "js0",
+      "axis_index": 3,
+      "evdev_code": 3,
+      "axis_name": "ABS_RX",
+      "hw_min": -32767,
+      "hw_max": 32767,
+      "hw_center": 0.0,
+      "rest_value": -32767,
+      "observed_min": -32767,
+      "observed_max": -32767,
+      "inferred_mode": "NORMAL (Min->Max)",
+      "event_count": 0
+    },
+    {
+      "device": "js0",
+      "axis_index": 4,
+      "evdev_code": 4,
+      "axis_name": "ABS_RY",
+      "hw_min": -32767,
+      "hw_max": 32767,
+      "hw_center": 0.0,
+      "rest_value": -32767,
+      "observed_min": -32767,
+      "observed_max": -32767,
+      "inferred_mode": "NORMAL (Min->Max)",
+      "event_count": 0
+    },
+    {
+      "device": "js0",
+      "axis_index": 5,
+      "evdev_code": 5,
+      "axis_name": "ABS_RZ",
+      "hw_min": -32767,
+      "hw_max": 32767,
+      "hw_center": 0.0,
+      "rest_value": -32767,
+      "observed_min": -32767,
+      "observed_max": 32767,
+      "inferred_mode": "NORMAL (Min->Max)",
+      "event_count": 1034
+    },
+    {
+      "device": "js0",
+      "axis_index": 6,
+      "evdev_code": 6,
+      "axis_name": "ABS_THROTTLE",
+      "hw_min": -32767,
+      "hw_max": 32767,
+      "hw_center": 0.0,
+      "rest_value": -32767,
+      "observed_min": -32767,
+      "observed_max": 32767,
+      "inferred_mode": "NORMAL (Min->Max)",
+      "event_count": 2415
+    },
+    {
+      "device": "js0",
+      "axis_index": 7,
+      "evdev_code": 16,
+      "axis_name": "ABS_HAT0X",
+      "hw_min": -32767,
+      "hw_max": 32767,
+      "hw_center": 0.0,
+      "rest_value": 0,
+      "observed_min": 0,
+      "observed_max": 0,
+      "inferred_mode": "HAT (Center=0)",
+      "event_count": 0
+    },
+    {
+      "device": "js0",
+      "axis_index": 8,
+      "evdev_code": 17,
+      "axis_name": "ABS_HAT0Y",
+      "hw_min": -32767,
+      "hw_max": 32767,
+      "hw_center": 0.0,
+      "rest_value": 0,
+      "observed_min": 0,
+      "observed_max": 0,
+      "inferred_mode": "HAT (Center=0)",
+      "event_count": 0
+    }
+  ],
+  "buttons_observed": []
+}

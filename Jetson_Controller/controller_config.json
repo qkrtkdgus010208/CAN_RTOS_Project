@@ -1,0 +1,33 @@
+{
+  "input": {
+    "device": "/dev/input/js0",
+    "vendor_id": "36e6",
+    "product_id": "4001",
+    "steering_axis": 0,
+    "throttle_axis": 2,
+    "brake_axis": 5,
+    "invert_steering": false,
+    "invert_throttle": false,
+    "invert_brake": false,
+    "steering_deadzone_pct": 2.0,
+    "pedal_bottom_deadzone_pct": 2.0,
+    "pedal_top_deadzone_pct": 1.0
+  },
+  "safety": {
+    "brake_override_enabled": true,
+    "brake_override_threshold_permille": 50
+  },
+  "serial": {
+    "port": "/dev/ttyACM0",
+    "stlink_serial": "0669FF504857788667213946",
+    "baudrate": 115200,
+    "keepalive_hz": 25.0,
+    "max_channel_hz": 100.0
+  },
+  "can": {
+    "interface": "can0",
+    "bitrate": 500000,
+    "tx_can_id": "0x100",
+    "tx_hz": 50.0
+  }
+}
