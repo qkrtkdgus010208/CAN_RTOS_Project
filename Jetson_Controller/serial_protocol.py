@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
 """
-3-Channel Separated USB Serial Protocol for Jetson -> Input Control STM32 (RTOS).
+3-Channel Separated USB Serial Protocol for Jetson -> Input_Controller STM32 (RTOS).
 
-Instead of bundling steering, throttle, and brake into a single combined packet,
-each control channel is serialized and transmitted as its own independent 6-byte
-frame over USB CDC UART (115200 8N1):
-
+Each control channel is transmitted as an independent 6-byte frame over USB CDC UART
+(115200 8N1):
   Byte 0    : 0xAA  (Start-of-Frame sync byte)
   Byte 1    : uint8 channel_type
                 'W' (0x57) = Wheel / Steering  (-1000 .. +1000 permille)
                 'A' (0x41) = Accel / Throttle  (    0 ..  1000 permille)
                 'B' (0x42) = Brake             (    0 ..  1000 permille)
-                'S' (0x53) = System Safety     (bit0=connected, bit1=estop)
+                'S' (0x53) = System Safety     (flags & optional ECU commands)
   Byte 2..3 : int16 value (Little-Endian)
   Byte 4    : uint8 seq   (Per-channel rolling counter 0..255)
   Byte 5    : uint8 crc   (XOR checksum: B0 ^ B1 ^ B2 ^ B3 ^ B4 ^ 0x5A)
@@ -46,6 +44,7 @@ SYS_CMD_PWR_OFF = 0x20
 SYS_CMD_RESTART = 0x40
 
 PACKET_STRUCT = struct.Struct("<BBhBB")
+ACTIVE_ECU_STATE_TAGS = ("st=RUN", "st=WAIT_RESTART", "st=E-STOP", "st=FAULT")
 
 BAUDRATE_MAP = {
     9600: termios.B9600,
@@ -57,7 +56,7 @@ BAUDRATE_MAP = {
 }
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class DecodedSerialPacket:
     channel: str
     value: int
@@ -68,14 +67,24 @@ def compute_checksum(sof: int, channel: int, val_lo: int, val_hi: int, seq: int)
     return (sof ^ channel ^ val_lo ^ val_hi ^ seq ^ CHECKSUM_SALT) & 0xFF
 
 
+def build_system_flags(cmd: ControlCommand, cmd_bits: int = 0) -> int:
+    """Builds the System ('S') channel bitmask from ControlCommand + optional command bits."""
+    flags = cmd_bits
+    if cmd.connected:
+        flags |= SYS_FLAG_WHEEL_CONNECTED
+    if cmd.estop_active:
+        flags |= SYS_FLAG_JETSON_ESTOP
+    return flags
+
+
 def pack_channel_packet(channel: int, value: int, seq: int) -> bytes:
     """Packs a single channel ('W', 'A', 'B', or 'S') into a 6-byte UART frame."""
     if channel not in VALID_CHANNELS:
         raise ValueError(f"Unsupported channel byte: 0x{channel:02X}")
     clamped = max(-32768, min(32767, int(value)))
-    raw_val = struct.pack("<h", clamped)
+    val_u16 = clamped & 0xFFFF
     seq_u8 = int(seq) & 0xFF
-    chk = compute_checksum(SOF_BYTE, channel, raw_val[0], raw_val[1], seq_u8)
+    chk = compute_checksum(SOF_BYTE, channel, val_u16 & 0xFF, (val_u16 >> 8) & 0xFF, seq_u8)
     return PACKET_STRUCT.pack(SOF_BYTE, channel, clamped, seq_u8, chk)
 
 
@@ -99,12 +108,9 @@ def format_hex_packet(packet: bytes) -> str:
 
 
 def resolve_serial_port(preferred_port: str, stlink_serial: str = "") -> str:
-    """Resolves Input STM32 /dev/ttyACM* port by ST-LINK serial ID if available."""
+    """Resolves Input_Controller /dev/ttyACM* port by ST-LINK serial ID if available."""
     if stlink_serial:
-        matches = sorted(
-            glob.glob(f"/dev/serial/by-id/*{stlink_serial}*")
-        )
-        for candidate in matches:
+        for candidate in sorted(glob.glob(f"/dev/serial/by-id/*{stlink_serial}*")):
             if os.path.exists(candidate):
                 return os.path.realpath(candidate)
     return preferred_port
@@ -113,7 +119,7 @@ def resolve_serial_port(preferred_port: str, stlink_serial: str = "") -> str:
 class UsbSerialSplitSender:
     """
     Zero-dependency POSIX UART transceiver sending Wheel ('W'), Accel ('A'),
-    and Brake ('B') as 3 separated frames to the Input Control STM32.
+    and Brake ('B') as 3 separated frames to Input_Controller STM32.
     """
 
     def __init__(
@@ -134,36 +140,14 @@ class UsbSerialSplitSender:
         self.dry_run = dry_run
 
         self.fd: int = -1
-        self.seq: Dict[int, int] = {
-            CH_WHEEL: 0,
-            CH_ACCEL: 0,
-            CH_BRAKE: 0,
-            CH_SYSTEM: 0,
-        }
-        self.tx_counts: Dict[int, int] = {
-            CH_WHEEL: 0,
-            CH_ACCEL: 0,
-            CH_BRAKE: 0,
-            CH_SYSTEM: 0,
-        }
+        self.seq: Dict[int, int] = {ch: 0 for ch in VALID_CHANNELS}
+        self.tx_counts: Dict[int, int] = {ch: 0 for ch in VALID_CHANNELS}
         self.last_packets: Dict[int, bytes] = {
-            CH_WHEEL: b"\x00" * PACKET_SIZE,
-            CH_ACCEL: b"\x00" * PACKET_SIZE,
-            CH_BRAKE: b"\x00" * PACKET_SIZE,
-            CH_SYSTEM: b"\x00" * PACKET_SIZE,
+            ch: b"\x00" * PACKET_SIZE for ch in VALID_CHANNELS
         }
-        self._last_sent_val: Dict[int, Optional[int]] = {
-            CH_WHEEL: None,
-            CH_ACCEL: None,
-            CH_BRAKE: None,
-            CH_SYSTEM: None,
-        }
-        self._last_sent_mono: Dict[int, float] = {
-            CH_WHEEL: 0.0,
-            CH_ACCEL: 0.0,
-            CH_BRAKE: 0.0,
-            CH_SYSTEM: 0.0,
-        }
+        self._last_sent_val: Dict[int, Optional[int]] = {ch: None for ch in VALID_CHANNELS}
+        self._last_sent_mono: Dict[int, float] = {ch: 0.0 for ch in VALID_CHANNELS}
+
         self.tx_errors: int = 0
         self.last_error: str = ""
         self._rx_buf: bytearray = bytearray()
@@ -172,6 +156,11 @@ class UsbSerialSplitSender:
     @property
     def total_tx_count(self) -> int:
         return sum(self.tx_counts.values())
+
+    @property
+    def is_ecu_powered(self) -> bool:
+        """True if latest Input_Controller telemetry indicates ignition is ON."""
+        return any(tag in self.last_ecu_line for tag in ACTIVE_ECU_STATE_TAGS)
 
     def fileno(self) -> int:
         return self.fd
@@ -187,10 +176,10 @@ class UsbSerialSplitSender:
         fd = os.open(self.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
         try:
             attrs = termios.tcgetattr(fd)
-            attrs[0] = 0  # iflag: raw
-            attrs[1] = 0  # oflag: raw
-            attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL  # 8N1, no hw flow
-            attrs[3] = 0  # lflag: non-canonical, no echo
+            attrs[0] = 0
+            attrs[1] = 0
+            attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+            attrs[3] = 0
             attrs[4] = baud_const
             attrs[5] = baud_const
             attrs[6][termios.VMIN] = 0
@@ -201,6 +190,17 @@ class UsbSerialSplitSender:
             os.close(fd)
             raise
         self.fd = fd
+
+    def _should_send(
+        self, channel: int, value: int, now_mono: float, keepalive_sec: float, force: bool
+    ) -> bool:
+        last_val = self._last_sent_val[channel]
+        if force or last_val is None:
+            return True
+        dt = now_mono - self._last_sent_mono[channel]
+        if last_val != value and dt >= self.min_interval_sec:
+            return True
+        return dt >= keepalive_sec
 
     def send_single_channel(self, channel: int, value: int, now_mono: float) -> bytes:
         """Serializes and writes ONE individual channel frame ('W', 'A', 'B', or 'S')."""
@@ -236,47 +236,51 @@ class UsbSerialSplitSender:
     ) -> Tuple[bool, bool, bool]:
         """
         Evaluates Wheel, Accel, and Brake independently:
-        sends each channel separately immediately on value change OR when its
-        individual keepalive interval elapses.
+        transmits each channel on value change or when its keepalive interval elapses.
         """
         steer = max(-1000, min(1000, int(cmd.steer_permille)))
         accel = max(0, min(1000, int(cmd.throttle_permille)))
         brake = max(0, min(1000, int(cmd.brake_permille)))
-        sys_flags = (SYS_FLAG_WHEEL_CONNECTED if cmd.connected else 0) | (
-            SYS_FLAG_JETSON_ESTOP if cmd.estop_active else 0
-        )
+        sys_flags = build_system_flags(cmd)
 
         sent_w = False
         sent_a = False
         sent_b = False
 
-        def _should_send(ch: int, val: int, ka: float) -> bool:
-            if force_all or self._last_sent_val[ch] is None:
-                return True
-            dt = now_mono - self._last_sent_mono[ch]
-            if self._last_sent_val[ch] != val and dt >= self.min_interval_sec:
-                return True
-            return dt >= ka
-
-        if _should_send(CH_WHEEL, steer, self.keepalive_sec):
+        if self._should_send(CH_WHEEL, steer, now_mono, self.keepalive_sec, force_all):
             self.send_single_channel(CH_WHEEL, steer, now_mono)
             sent_w = True
 
-        if _should_send(CH_ACCEL, accel, self.keepalive_sec):
+        if self._should_send(CH_ACCEL, accel, now_mono, self.keepalive_sec, force_all):
             self.send_single_channel(CH_ACCEL, accel, now_mono)
             sent_a = True
 
-        if _should_send(CH_BRAKE, brake, self.keepalive_sec):
+        if self._should_send(CH_BRAKE, brake, now_mono, self.keepalive_sec, force_all):
             self.send_single_channel(CH_BRAKE, brake, now_mono)
             sent_b = True
 
-        if _should_send(CH_SYSTEM, sys_flags, self.keepalive_sec * 2.0):
+        if self._should_send(
+            CH_SYSTEM, sys_flags, now_mono, self.keepalive_sec * 2.0, force_all
+        ):
             self.send_single_channel(CH_SYSTEM, sys_flags, now_mono)
 
         return sent_w, sent_a, sent_b
 
+    def send_ecu_power_toggle(self, cmd: ControlCommand, now_mono: float) -> bool:
+        """Sends ECU Power OFF if currently powered, else Power ON. Returns True if ON sent."""
+        turn_on = not self.is_ecu_powered
+        cmd_bit = SYS_CMD_PWR_ON if turn_on else SYS_CMD_PWR_OFF
+        self.send_single_channel(CH_SYSTEM, build_system_flags(cmd, cmd_bit), now_mono)
+        return turn_on
+
+    def send_ecu_restart(self, cmd: ControlCommand, now_mono: float) -> None:
+        """Sends ECU Restart command (equivalent to physical BTN1 after E-Stop release)."""
+        self.send_single_channel(
+            CH_SYSTEM, build_system_flags(cmd, SYS_CMD_RESTART), now_mono
+        )
+
     def poll_rx_lines(self) -> Optional[str]:
-        """Reads status lines printed by Input STM32 over the same USB CDC UART."""
+        """Reads status lines printed by Input_Controller over the same USB CDC UART."""
         if self.dry_run or self.fd < 0:
             return None
         latest_line: Optional[str] = None
@@ -303,16 +307,15 @@ class UsbSerialSplitSender:
         return latest_line
 
     def send_safe_stop_burst(self, count: int = 3) -> None:
-        """Sends separated Accel=0, Brake=1000, Wheel=0, System=ESTOP frames on exit."""
+        """Sends separated System=ESTOP, Accel=0, Brake=1000, Wheel=0 frames on exit."""
         if self.dry_run or self.fd < 0:
             return
-        now = 0.0
         for _ in range(count):
             try:
-                self.send_single_channel(CH_SYSTEM, SYS_FLAG_JETSON_ESTOP, now)
-                self.send_single_channel(CH_ACCEL, 0, now)
-                self.send_single_channel(CH_BRAKE, 1000, now)
-                self.send_single_channel(CH_WHEEL, 0, now)
+                self.send_single_channel(CH_SYSTEM, SYS_FLAG_JETSON_ESTOP, 0.0)
+                self.send_single_channel(CH_ACCEL, 0, 0.0)
+                self.send_single_channel(CH_BRAKE, 1000, 0.0)
+                self.send_single_channel(CH_WHEEL, 0, 0.0)
             except Exception:
                 break
 

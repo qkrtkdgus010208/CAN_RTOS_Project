@@ -23,11 +23,5 @@
     "baudrate": 115200,
     "keepalive_hz": 25.0,
     "max_channel_hz": 100.0
-  },
-  "can": {
-    "interface": "can0",
-    "bitrate": 500000,
-    "tx_can_id": "0x100",
-    "tx_hz": 50.0
   }
 }
