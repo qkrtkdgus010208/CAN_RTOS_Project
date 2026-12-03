@@ -38,18 +38,48 @@ void UartLog_Init(void)
   }
 }
 
-void UartLog_Printf(const char *fmt, ...)
+/* Returns false if the mutex could not be taken (caller must drop the write). */
+static bool uart_lock(bool *locked)
 {
-  static char s_fmt_buf[UART_LOG_BUF_SIZE];
-  bool locked = false;
-
+  *locked = false;
   if (s_uartTxMutex != NULL && xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED)
   {
     if (xSemaphoreTake(s_uartTxMutex, pdMS_TO_TICKS(UART_LOG_MUTEX_WAIT_MS)) != pdTRUE)
     {
-      return;
+      return false;
     }
-    locked = true;
+    *locked = true;
+  }
+  return true;
+}
+
+static void uart_unlock(bool locked)
+{
+  if (locked)
+  {
+    xSemaphoreGive(s_uartTxMutex);
+  }
+}
+
+void UartLog_WriteBytes(const uint8_t *buf, size_t len)
+{
+  bool locked;
+  if (buf == NULL || len == 0U || !uart_lock(&locked))
+  {
+    return;
+  }
+  uart_write_raw((const char *)buf, (int)len);
+  uart_unlock(locked);
+}
+
+void UartLog_Printf(const char *fmt, ...)
+{
+  static char s_fmt_buf[UART_LOG_BUF_SIZE];
+  bool locked;
+
+  if (!uart_lock(&locked))
+  {
+    return;
   }
 
   va_list ap;
@@ -66,8 +96,5 @@ void UartLog_Printf(const char *fmt, ...)
     uart_write_raw(s_fmt_buf, n);
   }
 
-  if (locked)
-  {
-    xSemaphoreGive(s_uartTxMutex);
-  }
+  uart_unlock(locked);
 }
