@@ -11,7 +11,6 @@
 #include "task.h"
 
 extern CAN_HandleTypeDef hcan1;
-extern UART_HandleTypeDef huart2;
 extern void xPortSysTickHandler(void);
 
 void NMI_Handler(void)
