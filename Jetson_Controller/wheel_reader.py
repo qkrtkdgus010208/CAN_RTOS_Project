@@ -2,15 +2,15 @@
 """
 PXN V9 Gen2 Steering Wheel & Pedal Reader and Signal Normalizer.
 
-Reads raw signed 16-bit Linux joydev (/dev/input/js*) events for:
+Reads signed 16-bit Linux joydev (/dev/input/js*) events for:
   - Steering (Axis #0, ABS_X) : -32767 (Left) .. 0 (Center) .. +32767 (Right)
   - Throttle (Axis #2, ABS_Z) : -32767 (Released) .. +32767 (Full Press)
   - Brake    (Axis #5, ABS_RZ): -32767 (Released) .. +32767 (Full Press)
 
-Outputs integer control commands scaled for embedded MCU / RTOS consumption:
-  - steer_cmd    : -1000 .. +1000 (unit: 0.1%, -100.0% Left to +100.0% Right)
-  - throttle_cmd :     0 ..  1000 (unit: 0.1%,    0.0% to 100.0%)
-  - brake_cmd    :     0 ..  1000 (unit: 0.1%,    0.0% to 100.0%)
+Outputs integer commands scaled for embedded MCU / RTOS consumption:
+  - steer_permille    : -1000 .. +1000 (unit: 0.1%)
+  - throttle_permille :     0 ..  1000 (unit: 0.1%)
+  - brake_permille    :     0 ..  1000 (unit: 0.1%)
 """
 
 from __future__ import annotations
@@ -19,70 +19,30 @@ import array
 from dataclasses import dataclass
 import fcntl
 import glob
-import json
 import os
 import struct
-from typing import Dict, Optional
+from typing import Dict
+
+from config import InputConfig
 
 JSIOCGAXES = 0x80016A11
 JSIOCGBUTTONS = 0x80016A12
 JSIOCGNAME_64 = 0x80406A13
 
-JS_EVENT_BUTTON = 0x01
 JS_EVENT_AXIS = 0x02
 JS_EVENT_INIT = 0x80
+JS_EVENT_STRUCT = struct.Struct("IhBB")
+JS_EVENT_SIZE = JS_EVENT_STRUCT.size
+JS_READ_BATCH_BYTES = JS_EVENT_SIZE * 32
 
 JS_RAW_MIN = -32767
 JS_RAW_MAX = 32767
-JS_RAW_SPAN = JS_RAW_MAX - JS_RAW_MIN  # 65534
+JS_RAW_SPAN = float(JS_RAW_MAX - JS_RAW_MIN)
 
 
-@dataclass
-class InputConfig:
-    device: str = "/dev/input/js0"
-    vendor_id: str = "36e6"
-    product_id: str = "4001"
-    steering_axis: int = 0
-    throttle_axis: int = 2
-    brake_axis: int = 5
-    invert_steering: bool = False
-    invert_throttle: bool = False
-    invert_brake: bool = False
-    steering_deadzone_pct: float = 2.0
-    pedal_bottom_deadzone_pct: float = 2.0
-    pedal_top_deadzone_pct: float = 1.0
-    brake_override_enabled: bool = True
-    brake_override_threshold_permille: int = 50
-
-    @classmethod
-    def from_json(cls, config_path: str) -> "InputConfig":
-        with open(config_path, "r", encoding="utf-8") as fp:
-            raw = json.load(fp)
-        inp = raw.get("input", {})
-        saf = raw.get("safety", {})
-        return cls(
-            device=str(inp.get("device", "/dev/input/js0")),
-            vendor_id=str(inp.get("vendor_id", "36e6")).lower(),
-            product_id=str(inp.get("product_id", "4001")).lower(),
-            steering_axis=int(inp.get("steering_axis", 0)),
-            throttle_axis=int(inp.get("throttle_axis", 2)),
-            brake_axis=int(inp.get("brake_axis", 5)),
-            invert_steering=bool(inp.get("invert_steering", False)),
-            invert_throttle=bool(inp.get("invert_throttle", False)),
-            invert_brake=bool(inp.get("invert_brake", False)),
-            steering_deadzone_pct=float(inp.get("steering_deadzone_pct", 2.0)),
-            pedal_bottom_deadzone_pct=float(inp.get("pedal_bottom_deadzone_pct", 2.0)),
-            pedal_top_deadzone_pct=float(inp.get("pedal_top_deadzone_pct", 1.0)),
-            brake_override_enabled=bool(saf.get("brake_override_enabled", True)),
-            brake_override_threshold_permille=int(
-                saf.get("brake_override_threshold_permille", 50)
-            ),
-        )
-
-
-@dataclass
+@dataclass(slots=True)
 class ControlCommand:
-    """Normalized driving command ready for CAN serialization."""
+    """Normalized driving command ready for 3-channel USB serialization."""
 
     raw_steering: int
     raw_throttle: int
@@ -107,30 +67,30 @@ class ControlCommand:
         return self.brake_permille / 10.0
 
 
+def _clamp_f(value: float, lo: float, hi: float) -> float:
+    return lo if value < lo else hi if value > hi else value
+
+
 def normalize_bipolar_axis(
     raw_value: int,
     center_offset: int = 0,
     deadzone_pct: float = 2.0,
     invert: bool = False,
 ) -> int:
-    """
-    Maps signed raw steering [-32767..+32767] to [-1000..+1000] with smooth deadzone.
-    """
+    """Maps signed raw steering [-32767..+32767] to [-1000..+1000] with deadzone."""
     shifted = raw_value - center_offset
     if invert:
         shifted = -shifted
 
-    # Clamp normalized ratio to [-1.0, +1.0]
-    ratio = max(-1.0, min(1.0, shifted / float(JS_RAW_MAX)))
-    dz = max(0.0, min(0.45, deadzone_pct / 100.0))
+    ratio = _clamp_f(shifted / float(JS_RAW_MAX), -1.0, 1.0)
+    dz = _clamp_f(deadzone_pct / 100.0, 0.0, 0.45)
 
     abs_ratio = abs(ratio)
     if abs_ratio <= dz:
         return 0
 
-    scaled = (abs_ratio - dz) / (1.0 - dz)
-    signed_scaled = scaled if ratio > 0.0 else -scaled
-    return int(round(max(-1.0, min(1.0, signed_scaled)) * 1000.0))
+    scaled = _clamp_f((abs_ratio - dz) / (1.0 - dz), 0.0, 1.0)
+    return int(round((scaled if ratio > 0.0 else -scaled) * 1000.0))
 
 
 def normalize_unipolar_pedal(
@@ -139,16 +99,14 @@ def normalize_unipolar_pedal(
     top_deadzone_pct: float = 1.0,
     invert: bool = False,
 ) -> int:
-    """
-    Maps raw joydev pedal [-32767 (rest) .. +32767 (full)] to [0..1000].
-    """
+    """Maps raw joydev pedal [-32767 (rest) .. +32767 (full)] to [0..1000]."""
     clamped = max(JS_RAW_MIN, min(JS_RAW_MAX, raw_value))
-    ratio = (clamped - JS_RAW_MIN) / float(JS_RAW_SPAN)  # 0.0 .. 1.0
+    ratio = (clamped - JS_RAW_MIN) / JS_RAW_SPAN
     if invert:
         ratio = 1.0 - ratio
 
-    low = max(0.0, min(0.45, bottom_deadzone_pct / 100.0))
-    high = 1.0 - max(0.0, min(0.45, top_deadzone_pct / 100.0))
+    low = _clamp_f(bottom_deadzone_pct / 100.0, 0.0, 0.45)
+    high = 1.0 - _clamp_f(top_deadzone_pct / 100.0, 0.0, 0.45)
     if high <= low:
         high = low + 0.01
 
@@ -157,8 +115,8 @@ def normalize_unipolar_pedal(
     if ratio >= high:
         return 1000
 
-    scaled = (ratio - low) / (high - low)
-    return int(round(max(0.0, min(1.0, scaled)) * 1000.0))
+    scaled = _clamp_f((ratio - low) / (high - low), 0.0, 1.0)
+    return int(round(scaled * 1000.0))
 
 
 def compute_control_command(
@@ -208,8 +166,7 @@ def compute_control_command(
         throttle = 0
         brake = 1000
     elif cfg.brake_override_enabled and brake >= cfg.brake_override_threshold_permille:
-        if throttle > 0:
-            bos_active = True
+        bos_active = throttle > 0
         throttle = 0
 
     return ControlCommand(
@@ -230,14 +187,16 @@ def resolve_joydev_path(preferred_path: str, vendor_id: str, product_id: str) ->
     if os.path.exists(preferred_path):
         return preferred_path
 
+    target_vid = vendor_id.lower()
+    target_pid = product_id.lower()
     for sys_js in sorted(glob.glob("/sys/class/input/js*")):
-        dev_dir = os.path.join(sys_js, "device")
+        id_dir = os.path.join(sys_js, "device", "id")
         try:
-            with open(os.path.join(dev_dir, "id", "vendor"), "r", encoding="utf-8") as fv:
+            with open(os.path.join(id_dir, "vendor"), "r", encoding="utf-8") as fv:
                 vid = fv.read().strip().lower()
-            with open(os.path.join(dev_dir, "id", "product"), "r", encoding="utf-8") as fp:
+            with open(os.path.join(id_dir, "product"), "r", encoding="utf-8") as fp:
                 pid = fp.read().strip().lower()
-            if vid == vendor_id.lower() and pid == product_id.lower():
+            if vid == target_vid and pid == target_pid:
                 candidate = f"/dev/input/{os.path.basename(sys_js)}"
                 if os.path.exists(candidate):
                     return candidate
@@ -260,7 +219,7 @@ class WheelInputReader:
         self.steering_center_offset: int = 0
         self.estop_active: bool = False
 
-        # Safe rest defaults: centered steering (0), released pedals (-32767)
+        self._tracked_axes = (cfg.steering_axis, cfg.throttle_axis, cfg.brake_axis)
         self._raw_axes: Dict[int, int] = {
             cfg.steering_axis: 0,
             cfg.throttle_axis: JS_RAW_MIN,
@@ -278,7 +237,10 @@ class WheelInputReader:
         )
         self.fd = os.open(self.dev_path, os.O_RDONLY | os.O_NONBLOCK)
         self._connected = True
+        self._query_device_metadata()
+        self.poll()
 
+    def _query_device_metadata(self) -> None:
         name_buf = array.array("B", [0] * 64)
         try:
             fcntl.ioctl(self.fd, JSIOCGNAME_64, name_buf)
@@ -298,9 +260,6 @@ class WheelInputReader:
         except OSError:
             pass
 
-        # Drain initial synthetic events emitted on open()
-        self.poll()
-
     def fileno(self) -> int:
         return self.fd
 
@@ -314,36 +273,32 @@ class WheelInputReader:
         return self.estop_active
 
     def poll(self) -> bool:
-        """Drains all pending kernel events. Returns True if any tracked axis changed."""
+        """Drains all pending kernel events in batches. Returns True if a tracked axis changed."""
         if not self._connected or self.fd < 0:
             return False
 
         updated = False
+        steer_axis = self.cfg.steering_axis
+        tracked = self._tracked_axes
+
         while True:
             try:
-                raw = os.read(self.fd, 8)
-                if len(raw) < 8:
+                chunk = os.read(self.fd, JS_READ_BATCH_BYTES)
+                usable_len = (len(chunk) // JS_EVENT_SIZE) * JS_EVENT_SIZE
+                if usable_len == 0:
                     break
-                _, value, ev_type, number = struct.unpack("IhBB", raw)
-                is_init = bool(ev_type & JS_EVENT_INIT)
-                base_type = ev_type & ~JS_EVENT_INIT
-                if base_type == JS_EVENT_AXIS:
+                for _, value, ev_type, number in JS_EVENT_STRUCT.iter_unpack(
+                    memoryview(chunk)[:usable_len]
+                ):
+                    if (ev_type & ~JS_EVENT_INIT) != JS_EVENT_AXIS:
+                        continue
                     # Linux joydev emits synthetic -32767 on JS_EVENT_INIT before
-                    # PXN V9 Gen2 sends its first steering report; keep center (0)
-                    # until a real steering movement arrives.
-                    if (
-                        is_init
-                        and number == self.cfg.steering_axis
-                        and abs(int(value)) >= 32700
-                    ):
+                    # PXN V9 Gen2 sends its first steering report; keep center (0).
+                    if (ev_type & JS_EVENT_INIT) and number == steer_axis and abs(value) >= 32700:
                         continue
                     prev = self._raw_axes.get(number)
-                    self._raw_axes[number] = int(value)
-                    if number in (
-                        self.cfg.steering_axis,
-                        self.cfg.throttle_axis,
-                        self.cfg.brake_axis,
-                    ) and prev != value:
+                    self._raw_axes[number] = value
+                    if number in tracked and prev != value:
                         updated = True
             except BlockingIOError:
                 break
