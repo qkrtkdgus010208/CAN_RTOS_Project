@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import sys
 import termios
+import time
 import tty
 from typing import Optional
 
+from config import DashboardConfig
 from serial_protocol import (
     CH_ACCEL,
     CH_BRAKE,
@@ -15,6 +17,7 @@ from serial_protocol import (
     UsbSerialSplitSender,
     format_hex_packet,
 )
+from telemetry import rpm_to_kmh
 from wheel_reader import ControlCommand, WheelInputReader
 
 
@@ -63,12 +66,28 @@ def render_pedal_bar(permille: int, width: int = 31) -> str:
     return "[" + ("#" * filled) + ("-" * (width - filled)) + "]"
 
 
+def _format_telemetry(sender: UsbSerialSplitSender, dash_cfg: DashboardConfig) -> str:
+    snap = sender.latest_telemetry
+    if snap is None:
+        return "(no binary 'T' telemetry yet)"
+    age_ms = (time.monotonic() - snap.mono) * 1000.0
+    if age_ms > dash_cfg.stale_timeout_ms:
+        return f"NO SIGNAL (last {age_ms / 1000.0:.1f}s ago)"
+    kmh = rpm_to_kmh(snap.rpm, dash_cfg.wheel_diameter_mm, dash_cfg.final_drive_ratio)
+    motor = "" if snap.motor_fb_fresh else "  [MOTOR LINK LOST]"
+    return (
+        f"st={snap.ecu_name} rpm={snap.rpm:+7.1f} speed={kmh:+6.2f} km/h "
+        f"pwm={snap.pwm_pct:+4d}%{motor}"
+    )
+
+
 def render_dashboard(
     reader: WheelInputReader,
     sender: UsbSerialSplitSender,
     cmd: ControlCommand,
     link_banner: str,
     user_notice: str,
+    dash_cfg: Optional[DashboardConfig] = None,
 ) -> None:
     mode_tag = "DRY-RUN PREVIEW" if sender.dry_run else f"LIVE USB 3-CH SPLIT ({sender.port})"
     badges = []
@@ -126,6 +145,7 @@ def render_dashboard(
             ),
             "-" * 100,
             f"Input ECU: {sender.last_ecu_line}",
+            f"Telemetry: {_format_telemetry(sender, dash_cfg or DashboardConfig())}",
         ]
     )
     if sender.last_error:

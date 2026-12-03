@@ -22,8 +22,15 @@ import glob
 import os
 import struct
 import termios
-from typing import Dict, Optional, Tuple
+import time
+from typing import Dict, List, Optional, Tuple
 
+from telemetry import (
+    ECU_OFF,
+    TelemetryAssembler,
+    TelemetrySnapshot,
+    decode_telemetry_frame,
+)
 from wheel_reader import ControlCommand
 
 SOF_BYTE = 0xAA
@@ -35,7 +42,9 @@ CH_ACCEL = ord("A")   # 0x41
 CH_BRAKE = ord("B")   # 0x42
 CH_SYSTEM = ord("S")  # 0x53
 
-VALID_CHANNELS = (CH_WHEEL, CH_ACCEL, CH_BRAKE, CH_SYSTEM)
+VALID_CHANNELS = (CH_WHEEL, CH_ACCEL, CH_BRAKE, CH_SYSTEM)  # Jetson -> STM32 only
+TELEMETRY_STATE_MAX_AGE_SEC = 1.0
+RX_TEXT_MAX_LEN = 512
 
 SYS_FLAG_WHEEL_CONNECTED = 0x01
 SYS_FLAG_JETSON_ESTOP = 0x02
@@ -107,6 +116,57 @@ def format_hex_packet(packet: bytes) -> str:
     return " ".join(f"{b:02X}" for b in packet)
 
 
+class RxStreamDemux:
+    """
+    Splits the Input_Controller UART stream into ASCII log lines and binary 'T' frames.
+
+    Log text is pure ASCII so it never contains 0xAA. A 0xAA byte therefore starts a
+    frame candidate; if the 6 bytes are not a valid 'T' frame only that byte is dropped
+    and parsing resynchronizes on the next byte.
+    """
+
+    def __init__(self) -> None:
+        self._buf = bytearray()
+        self._text = bytearray()
+
+    def feed(self, data: bytes) -> Tuple[List[str], List[Tuple[int, int]]]:
+        self._buf.extend(data)
+        lines: List[str] = []
+        frames: List[Tuple[int, int]] = []
+        buf = self._buf
+
+        while buf:
+            if buf[0] == SOF_BYTE:
+                if len(buf) < PACKET_SIZE:
+                    break  # wait for the rest of the frame
+                decoded = decode_telemetry_frame(bytes(buf[:PACKET_SIZE]))
+                if decoded is not None:
+                    frames.append(decoded)
+                    del buf[:PACKET_SIZE]
+                else:
+                    del buf[0]
+                continue
+
+            nl = buf.find(b"\n")
+            sof = buf.find(SOF_BYTE)
+            if nl >= 0 and (sof < 0 or nl < sof):
+                self._text.extend(buf[:nl])
+                del buf[: nl + 1]
+                text = self._text.decode("utf-8", "replace").strip()
+                self._text.clear()
+                if text:
+                    lines.append(text)
+            else:
+                end = sof if sof >= 0 else len(buf)
+                self._text.extend(buf[:end])
+                del buf[:end]
+
+            if len(self._text) > RX_TEXT_MAX_LEN:
+                self._text.clear()
+
+        return lines, frames
+
+
 def resolve_serial_port(preferred_port: str, stlink_serial: str = "") -> str:
     """Resolves Input_Controller /dev/ttyACM* port by ST-LINK serial ID if available."""
     if stlink_serial:
@@ -150,7 +210,9 @@ class UsbSerialSplitSender:
 
         self.tx_errors: int = 0
         self.last_error: str = ""
-        self._rx_buf: bytearray = bytearray()
+        self._rx_demux = RxStreamDemux()
+        self._tlm = TelemetryAssembler()
+        self._new_snapshot: Optional[TelemetrySnapshot] = None
         self.last_ecu_line: str = "(waiting for Input STM32 telemetry...)"
 
     @property
@@ -158,9 +220,37 @@ class UsbSerialSplitSender:
         return sum(self.tx_counts.values())
 
     @property
+    def latest_telemetry(self) -> Optional[TelemetrySnapshot]:
+        return self._tlm.latest
+
+    @latest_telemetry.setter
+    def latest_telemetry(self, snap: Optional[TelemetrySnapshot]) -> None:
+        self._tlm.latest = snap
+
+    def take_new_telemetry(self) -> Optional[TelemetrySnapshot]:
+        """Returns the newest snapshot committed since the last call, else None."""
+        snap, self._new_snapshot = self._new_snapshot, None
+        return snap
+
+    @property
     def is_ecu_powered(self) -> bool:
-        """True if latest Input_Controller telemetry indicates ignition is ON."""
+        """True if Input_Controller reports ignition ON (binary telemetry, else text log)."""
+        snap = self._tlm.latest
+        if snap is not None and (time.monotonic() - snap.mono) <= TELEMETRY_STATE_MAX_AGE_SEC:
+            return snap.ecu_state != ECU_OFF
         return any(tag in self.last_ecu_line for tag in ACTIVE_ECU_STATE_TAGS)
+
+    def feed_rx_bytes(self, data: bytes) -> Optional[str]:
+        """Demuxes raw UART RX bytes; returns the newest text line, if any."""
+        lines, frames = self._rx_demux.feed(data)
+        for field_id, value in frames:
+            snap = self._tlm.feed(field_id, value)
+            if snap is not None:
+                self._new_snapshot = snap
+        if lines:
+            self.last_ecu_line = lines[-1]
+            return lines[-1]
+        return None
 
     def fileno(self) -> int:
         return self.fd
@@ -280,7 +370,10 @@ class UsbSerialSplitSender:
         )
 
     def poll_rx_lines(self) -> Optional[str]:
-        """Reads status lines printed by Input_Controller over the same USB CDC UART."""
+        """
+        Reads the Input_Controller UART stream: text status lines are returned (newest),
+        binary 'T' telemetry is assembled (see take_new_telemetry()).
+        """
         if self.dry_run or self.fd < 0:
             return None
         latest_line: Optional[str] = None
@@ -289,16 +382,9 @@ class UsbSerialSplitSender:
                 chunk = os.read(self.fd, 256)
                 if not chunk:
                     break
-                self._rx_buf.extend(chunk)
-                while b"\n" in self._rx_buf:
-                    raw_line, _, rest = self._rx_buf.partition(b"\n")
-                    self._rx_buf = bytearray(rest)
-                    text = raw_line.decode("utf-8", "replace").strip()
-                    if text:
-                        self.last_ecu_line = text
-                        latest_line = text
-                if len(self._rx_buf) > 512:
-                    self._rx_buf.clear()
+                line = self.feed_rx_bytes(chunk)
+                if line is not None:
+                    latest_line = line
             except BlockingIOError:
                 break
             except OSError as exc:

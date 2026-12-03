@@ -24,6 +24,7 @@ from serial_protocol import (
     UsbSerialSplitSender,
     format_hex_packet,
 )
+from telemetry import TelemetryUdpPublisher
 from wheel_reader import ControlCommand, WheelInputReader
 
 
@@ -69,6 +70,11 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=0.0,
         help="Optional run duration in seconds (0 = run until quit)",
+    )
+    parser.add_argument(
+        "--no-udp",
+        action="store_true",
+        help="Do not forward STM32 telemetry to the gauge (gauge_app.py) over UDP",
     )
     return parser.parse_args()
 
@@ -159,6 +165,16 @@ def main() -> None:
             sender.dry_run = True
             link_banner = f"Serial open failed ({exc}) -> Running in PREVIEW mode"
 
+    publisher = None
+    if not args.no_udp:
+        dash = cfg.dashboard
+        publisher = TelemetryUdpPublisher(
+            host=dash.udp_host,
+            port=dash.udp_port,
+            wheel_diameter_mm=dash.wheel_diameter_mm,
+            final_drive_ratio=dash.final_drive_ratio,
+        )
+
     selector = selectors.DefaultSelector()
     selector.register(reader, selectors.EVENT_READ, data="wheel")
     if not sender.dry_run and sender.fileno() >= 0:
@@ -200,6 +216,9 @@ def main() -> None:
                         line = sender.poll_rx_lines()
                         if line and args.stream:
                             print(f"  <- {line}", flush=True)
+                        snap = sender.take_new_telemetry()
+                        if snap is not None and publisher is not None:
+                            publisher.send(snap)
                     elif key.data == "stdin":
                         keep_running, notice = _handle_key_input(
                             sys.stdin.read(1), reader, sender
@@ -224,6 +243,7 @@ def main() -> None:
                         cmd=cmd,
                         link_banner=link_banner,
                         user_notice=user_notice,
+                        dash_cfg=cfg.dashboard,
                     )
                     next_ui_mono = now + ui_period
 
@@ -234,6 +254,8 @@ def main() -> None:
         if not sender.dry_run:
             sender.send_safe_stop_burst(count=3)
         sender.close()
+        if publisher is not None:
+            publisher.close()
         reader.close()
         print("\n[STOPPED] Safe stop channel packets sent and controller closed cleanly.")
 
