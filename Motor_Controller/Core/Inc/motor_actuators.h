@@ -28,13 +28,14 @@ extern "C" {
 /* ===================== Rear Drive Motor Settings =================== */
 #define MOTOR_PWM_MIN_PERCENT       40      /* Minimum duty to overcome friction */
 #define MOTOR_PWM_MAX_PERCENT       80      /* Max duty on 8V supply */
-#define MOTOR_RAMP_STEP_PCT         6
+#define MOTOR_RAMP_STEP_PCT         2       /* Smooth PWM slew per 20 ms tick */
 
 /* Real-car longitudinal pedal dynamics per 20 ms tick (speed_x10: 0 .. 10000) */
-#define ACCEL_BASE_X10_PER_TICK     40      /* Base acceleration response */
-#define ACCEL_GAIN_X10_PER_TICK     180     /* Full throttle -> 0..100% in ~0.9s */
-#define ENGINE_BRAKE_X10_PER_TICK   95      /* Releasing accel -> smooth stop in ~1.5s */
-#define BRAKE_DECEL_X10_PER_TICK    550     /* Active brake -> rapid stop in ~0.3s */
+#define ACCEL_BASE_X10_PER_TICK     12      /* Gentle initial acceleration response */
+#define ACCEL_GAIN_X10_PER_TICK     55      /* Full throttle -> 0..100% in ~3.0s */
+#define ENGINE_BRAKE_X10_PER_TICK   28      /* Releasing accel -> coast stop in ~5.0s */
+#define ENGINE_DRAG_DIVISOR         350     /* Speed-proportional coasting drag */
+#define BRAKE_DECEL_X10_PER_TICK    260     /* Active brake -> proportional stop (~0.4s full) */
 
 /* Encoder parameters */
 #define ENC_PPR_MOTOR_SHAFT         11

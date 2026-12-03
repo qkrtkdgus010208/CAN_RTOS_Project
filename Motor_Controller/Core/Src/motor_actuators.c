@@ -166,7 +166,7 @@ void MotorActuators_StepDrive(uint16_t accel_permille, uint16_t brake_permille)
     }
     else if (spd > target_x10)
     {
-      int32_t dec = ENGINE_BRAKE_X10_PER_TICK + (spd / 120);
+      int32_t dec = ENGINE_BRAKE_X10_PER_TICK + (spd / ENGINE_DRAG_DIVISOR);
       spd -= dec;
       if (spd < target_x10) spd = target_x10;
     }
