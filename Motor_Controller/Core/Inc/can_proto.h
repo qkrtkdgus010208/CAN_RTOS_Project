@@ -2,6 +2,7 @@
   ******************************************************************************
   * @file    can_proto.h
   * @brief   Shared USB 3-Channel Split & STM32-to-STM32 CAN Protocol Definitions
+  *          (Kept identical between Input_Controller and Motor_Controller)
   ******************************************************************************
   */
 #ifndef CAN_PROTO_H
@@ -14,7 +15,7 @@ extern "C" {
 #include <stdint.h>
 
 /* ============================================================================
- * 1. USB Serial 3-Channel Split Protocol (Jetson -> Input STM32, 115200 8N1)
+ * 1. USB Serial 3-Channel Split Protocol (Jetson -> Input_Controller, 115200 8N1)
  *    6 bytes per frame: [0xAA] [channel] [val_lo] [val_hi] [seq] [checksum]
  * ============================================================================ */
 #define SERIAL_SOF_BYTE             0xAAU
@@ -24,13 +25,17 @@ extern "C" {
 #define SERIAL_CH_WHEEL             ((uint8_t)'W')  /* -1000 .. +1000 */
 #define SERIAL_CH_ACCEL             ((uint8_t)'A')  /*     0 ..  1000 */
 #define SERIAL_CH_BRAKE             ((uint8_t)'B')  /*     0 ..  1000 */
-#define SERIAL_CH_SYSTEM            ((uint8_t)'S')  /* bit0=conn, bit1=estop */
+#define SERIAL_CH_SYSTEM            ((uint8_t)'S')  /* status flags & commands */
 
 #define SERIAL_SYS_WHEEL_CONNECTED  0x01U
 #define SERIAL_SYS_JETSON_ESTOP     0x02U
+#define SERIAL_SYS_CMD_PWR_ON       0x10U
+#define SERIAL_SYS_CMD_PWR_OFF      0x20U
+#define SERIAL_SYS_CMD_RESTART      0x40U
+#define SERIAL_SYS_CMD_MASK         (SERIAL_SYS_CMD_PWR_ON | SERIAL_SYS_CMD_PWR_OFF | SERIAL_SYS_CMD_RESTART)
 
 /* ============================================================================
- * 2. CAN Bus Protocol (Input STM32 <-> Motor STM32, 500 kbps, PA11/PA12)
+ * 2. CAN Bus Protocol (Input_Controller <-> Motor_Controller, 500 kbps, PA11/PA12)
  *    Standard 11-bit IDs (Lower ID = Higher Hardware Arbitration Priority)
  * ============================================================================ */
 #define CAN_ID_ECU_STATUS           0x050U  /* DLC=4: ECU State & Motor Enable */
@@ -43,41 +48,54 @@ extern "C" {
 #define ECU_FLAG_HW_ESTOP_ACTIVE    0x02U
 #define ECU_FLAG_JETSON_ESTOP       0x04U
 
-typedef struct __attribute__((packed))
+#define CAN_CTRL_FLAG_MOTOR_ENABLE  0x01U
+#define CAN_BRAKE_FLAG_EMERGENCY    0x01U
+
+typedef enum
 {
-  uint8_t ecu_state;      /* 0=OFF, 1=RUN, 2=ESTOP, 3=WAIT_RESTART, 4=FAULT */
-  uint8_t motor_enable;   /* 1 = RUN & safe, 0 = cut motor immediately */
-  uint8_t flags;          /* ECU_FLAG_* bitmask */
-  uint8_t alive_cnt;      /* Rolling counter 0..255 */
-} CanEcuStatusPayload_t;  /* 4 bytes */
+  ECU_OFF = 0,          /* Ignition OFF (all CAN comms halted, actuators locked) */
+  ECU_RUN,              /* Normal driving (CAN + Wheel + Accel/Brake active) */
+  ECU_ESTOP,            /* Emergency Stop engaged (motor cut, steering active) */
+  ECU_WAIT_RESTART,     /* E-Stop released, waiting for BTN1 restart */
+  ECU_FAULT,            /* E-Stop NC/NO wiring fault */
+  ECU_STATE_COUNT
+} EcuState_t;
 
 typedef struct __attribute__((packed))
 {
-  int16_t steer_permille; /* -1000 (left) .. 0 (center) .. +1000 (right) */
-  uint8_t flags;          /* bit0: motor_enable */
-  uint8_t seq;            /* Rolling sequence 0..255 */
-} CanWheelPayload_t;      /* 4 bytes */
+  uint8_t ecu_state;        /* EcuState_t */
+  uint8_t motor_enable;     /* 1 = RUN & safe, 0 = cut motor immediately */
+  uint8_t flags;            /* ECU_FLAG_* bitmask */
+  uint8_t alive_cnt;        /* Rolling counter 0..255 */
+} CanEcuStatusPayload_t;    /* 4 bytes */
 
 typedef struct __attribute__((packed))
 {
-  uint16_t accel_permille; /* 0 .. 1000 */
-  uint8_t  flags;          /* bit0: motor_enable */
-  uint8_t  seq;            /* Rolling sequence 0..255 */
-} CanAccelPayload_t;       /* 4 bytes */
+  int16_t steer_permille;   /* -1000 (left) .. 0 (center) .. +1000 (right) */
+  uint8_t flags;            /* bit0: CAN_CTRL_FLAG_MOTOR_ENABLE */
+  uint8_t seq;              /* Rolling sequence 0..255 */
+} CanWheelPayload_t;        /* 4 bytes */
 
 typedef struct __attribute__((packed))
 {
-  uint16_t brake_permille; /* 0 .. 1000 */
-  uint8_t  flags;          /* bit0: emergency forced brake */
-  uint8_t  seq;            /* Rolling sequence 0..255 */
-} CanBrakePayload_t;       /* 4 bytes */
+  uint16_t accel_permille;  /* 0 .. 1000 */
+  uint8_t  flags;           /* bit0: CAN_CTRL_FLAG_MOTOR_ENABLE */
+  uint8_t  seq;             /* Rolling sequence 0..255 */
+} CanAccelPayload_t;        /* 4 bytes */
 
 typedef struct __attribute__((packed))
 {
-  int16_t  rpm_x10;        /* Measured encoder RPM * 10 */
-  int8_t   pwm_pct;        /* Applied motor PWM duty % */
-  int8_t   steer_pct;      /* Current steering -100..+100% */
-  uint16_t servo_us;       /* Current servo pulse width in us */
+  uint16_t brake_permille;  /* 0 .. 1000 */
+  uint8_t  flags;           /* bit0: CAN_BRAKE_FLAG_EMERGENCY */
+  uint8_t  seq;             /* Rolling sequence 0..255 */
+} CanBrakePayload_t;        /* 4 bytes */
+
+typedef struct __attribute__((packed))
+{
+  int16_t  rpm_x10;         /* Measured encoder RPM * 10 */
+  int8_t   pwm_pct;         /* Applied motor PWM duty % */
+  int8_t   steer_pct;       /* Current steering -100..+100% */
+  uint16_t servo_us;        /* Current servo pulse width in us */
 } CanMotorFeedbackPayload_t; /* 6 bytes */
 
 typedef struct
@@ -86,6 +104,19 @@ typedef struct
   uint8_t  dlc;
   uint8_t  data[8];
 } CanMsg_t;
+
+static inline uint8_t can_proto_serial_checksum(const uint8_t frame[SERIAL_PACKET_SIZE])
+{
+  return (uint8_t)(frame[0] ^ frame[1] ^ frame[2] ^ frame[3] ^ frame[4] ^ SERIAL_CHECKSUM_SALT);
+}
+
+static inline const char *can_proto_ecu_state_name(uint8_t state)
+{
+  static const char * const k_names[ECU_STATE_COUNT] = {
+    "OFF", "RUN", "E-STOP", "WAIT_RESTART", "FAULT"
+  };
+  return (state < (uint8_t)ECU_STATE_COUNT) ? k_names[state] : "UNK";
+}
 
 #ifdef __cplusplus
 }
