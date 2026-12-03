@@ -10,7 +10,8 @@
   *                                       All CAN comms require ignition ON (ECU != OFF),
   *                                       Wheel (0x101) active when ignition ON,
   *                                       Accel/Brake (0x102/0x103) gated by RUN
-  *   4. TelemetryTask   (Prio 1, 400ms): Reports ECU, USB, and CAN status on UART2
+  *   4. TelemetryTask   (Prio 1, 50ms) : Binary 'T' telemetry frames (20 Hz) on UART2,
+  *                                       plus a text status line every 400ms
   ******************************************************************************
   */
 #include "input_controller.h"
@@ -397,26 +398,75 @@ static void SerialBridgeTask(void *argument)
   }
 }
 
+static void put_telemetry_frame(uint8_t *dst, uint8_t field_id, int16_t value)
+{
+  uint16_t raw = (uint16_t)value;
+  dst[0] = SERIAL_SOF_BYTE;
+  dst[1] = SERIAL_CH_TELEMETRY;
+  dst[2] = (uint8_t)(raw & 0xFFU);
+  dst[3] = (uint8_t)(raw >> 8);
+  dst[4] = field_id;
+  dst[5] = can_proto_serial_checksum(dst);
+}
+
+/* Builds one full 'T' telemetry cycle (TLM_FIELD_COUNT frames, ECU field last). */
+static void build_telemetry_frames(uint8_t out[TLM_FIELD_COUNT * SERIAL_PACKET_SIZE],
+                                   const CanMotorFeedbackPayload_t *fb,
+                                   bool fb_fresh)
+{
+  uint8_t flags = 0U;
+  if (InputController_MotorEnable())                         flags |= TLM_FLAG_MOTOR_ENABLE;
+  if (fb_fresh)                                              flags |= TLM_FLAG_MOTOR_FB_FRESH;
+  if (SafetyIO_IsEstopActive())                              flags |= TLM_FLAG_HW_ESTOP;
+  if ((s_jetson_flags & SERIAL_SYS_JETSON_ESTOP) != 0U)      flags |= TLM_FLAG_JETSON_ESTOP;
+
+  /* Never report a stale speed: zero motor values when 0x200 has gone quiet */
+  int16_t rpm_x10 = fb_fresh ? fb->rpm_x10 : 0;
+  int16_t pwm_pct = fb_fresh ? (int16_t)fb->pwm_pct : 0;
+  int16_t ecu_val = (int16_t)(uint16_t)((uint16_t)(uint8_t)s_state | ((uint16_t)flags << 8));
+
+  put_telemetry_frame(&out[TLM_FIELD_RPM_X10 * SERIAL_PACKET_SIZE], TLM_FIELD_RPM_X10, rpm_x10);
+  put_telemetry_frame(&out[TLM_FIELD_PWM_PCT * SERIAL_PACKET_SIZE], TLM_FIELD_PWM_PCT, pwm_pct);
+  put_telemetry_frame(&out[TLM_FIELD_STEER   * SERIAL_PACKET_SIZE], TLM_FIELD_STEER,   s_wheel_permille);
+  put_telemetry_frame(&out[TLM_FIELD_ACCEL   * SERIAL_PACKET_SIZE], TLM_FIELD_ACCEL,   (int16_t)s_accel_permille);
+  put_telemetry_frame(&out[TLM_FIELD_BRAKE   * SERIAL_PACKET_SIZE], TLM_FIELD_BRAKE,   (int16_t)s_brake_permille);
+  put_telemetry_frame(&out[TLM_FIELD_ECU     * SERIAL_PACKET_SIZE], TLM_FIELD_ECU,     ecu_val);
+}
+
 static void TelemetryTask(void *argument)
 {
   (void)argument;
   TickType_t last_wake = xTaskGetTickCount();
+  uint8_t    text_div  = 0U;
+  uint8_t    frames[TLM_FIELD_COUNT * SERIAL_PACKET_SIZE];
 
   for (;;)
   {
-    vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(TELEMETRY_PRINT_PERIOD_MS));
+    vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(TELEMETRY_BIN_PERIOD_MS));
 
     CanMotorFeedbackPayload_t fb;
+    CanBus_GetMotorFeedback(&fb);
+    bool fb_fresh = CanBus_IsMotorFeedbackFresh(xTaskGetTickCount());
+
+    /* 20 Hz binary telemetry, written atomically under the UART log mutex */
+    build_telemetry_frames(frames, &fb, fb_fresh);
+    UartLog_WriteBytes(frames, sizeof(frames));
+
+    if (++text_div < (TELEMETRY_PRINT_PERIOD_MS / TELEMETRY_BIN_PERIOD_MS))
+    {
+      continue;
+    }
+    text_div = 0U;
+
     uint32_t ack_cnt = 0U;
     uint32_t err_cnt = 0U;
-    CanBus_GetMotorFeedback(&fb);
     CanBus_GetStats(&ack_cnt, &err_cnt);
 
-    int rpm_whole = (int)(fb.rpm_x10 / 10);
-    if (rpm_whole < 0) rpm_whole = -rpm_whole;
+    int rpm_x10 = fb_fresh ? (int)fb.rpm_x10 : 0;
+    int rpm_abs = (rpm_x10 < 0) ? -rpm_x10 : rpm_x10;
 
     UartLog_Printf(
-        "[INPUT_ECU] st=%s en=%u | W=%+d A=%u B=%u | CAN ack=%lu err=%lu m_rpm=%d m_pwm=%d%%\r\n",
+        "[INPUT_ECU] st=%s en=%u | W=%+d A=%u B=%u | CAN ack=%lu err=%lu m_rpm=%c%d.%d m_pwm=%d%%%s\r\n",
         can_proto_ecu_state_name((uint8_t)s_state),
         InputController_MotorEnable() ? 1U : 0U,
         (int)s_wheel_permille,
@@ -424,8 +474,11 @@ static void TelemetryTask(void *argument)
         (unsigned)s_brake_permille,
         (unsigned long)ack_cnt,
         (unsigned long)err_cnt,
-        rpm_whole,
-        (int)fb.pwm_pct);
+        (rpm_x10 < 0) ? '-' : '+',
+        rpm_abs / 10,
+        rpm_abs % 10,
+        fb_fresh ? (int)fb.pwm_pct : 0,
+        fb_fresh ? "" : " (no 0x200)");
   }
 }
 

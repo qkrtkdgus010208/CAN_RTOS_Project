@@ -34,6 +34,29 @@ extern "C" {
 #define SERIAL_SYS_CMD_RESTART      0x40U
 #define SERIAL_SYS_CMD_MASK         (SERIAL_SYS_CMD_PWR_ON | SERIAL_SYS_CMD_PWR_OFF | SERIAL_SYS_CMD_RESTART)
 
+/* ----------------------------------------------------------------------------
+ * 1b. Binary Telemetry (Input_Controller -> Jetson, same 6-byte frame layout)
+ *     [0xAA] ['T'] [val_lo] [val_hi] [field_id] [checksum]
+ *     Byte 4 carries the field ID instead of a sequence counter. One telemetry
+ *     cycle sends every field in ascending ID order; TLM_FIELD_ECU is always
+ *     last and commits the snapshot. Interleaved with ASCII log lines, which
+ *     never contain 0xAA.
+ * -------------------------------------------------------------------------- */
+#define SERIAL_CH_TELEMETRY         ((uint8_t)'T')  /* STM32 -> Jetson only */
+
+#define TLM_FIELD_RPM_X10           0U  /* int16: encoder output-shaft RPM * 10 (signed) */
+#define TLM_FIELD_PWM_PCT           1U  /* int16: applied motor PWM % (-100..+100) */
+#define TLM_FIELD_STEER             2U  /* int16: applied steering permille */
+#define TLM_FIELD_ACCEL             3U  /* int16: applied accel permille (after gating) */
+#define TLM_FIELD_BRAKE             4U  /* int16: applied brake permille (after gating) */
+#define TLM_FIELD_ECU               5U  /* lo = EcuState_t, hi = TLM_FLAG_* */
+#define TLM_FIELD_COUNT             6U
+
+#define TLM_FLAG_MOTOR_ENABLE       0x01U
+#define TLM_FLAG_MOTOR_FB_FRESH     0x02U
+#define TLM_FLAG_HW_ESTOP           0x04U
+#define TLM_FLAG_JETSON_ESTOP       0x08U
+
 /* ============================================================================
  * 2. CAN Bus Protocol (Input_Controller <-> Motor_Controller, 500 kbps, PA11/PA12)
  *    Standard 11-bit IDs (Lower ID = Higher Hardware Arbitration Priority)

@@ -25,7 +25,8 @@ extern "C" {
 /* ===================== Timing Configuration ===================== */
 #define JETSON_LINK_TIMEOUT_MS      500U    /* Cut driving commands if USB silent > 500ms */
 #define ECU_STATUS_PERIOD_MS        50U     /* CAN 0x050 heartbeat period (20 Hz) */
-#define TELEMETRY_PRINT_PERIOD_MS   400U    /* UART telemetry status period */
+#define TELEMETRY_BIN_PERIOD_MS     50U     /* UART binary 'T' telemetry period (20 Hz) */
+#define TELEMETRY_PRINT_PERIOD_MS   400U    /* UART text status line period (multiple of BIN) */
 /* ================================================================ */
 
 void       InputController_RTOS_InitAndStart(void);

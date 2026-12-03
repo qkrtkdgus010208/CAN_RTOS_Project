@@ -16,6 +16,8 @@ extern "C" {
 #include <stdbool.h>
 #include <stdint.h>
 
+#define MOTOR_FB_FRESH_TIMEOUT_MS   300U    /* 0x200 arrives every 100 ms; 3 missed = stale */
+
 void CanBus_Init(void);
 bool CanBus_TryStart(void);
 void CanBus_FlushTxQueue(void);
@@ -33,6 +35,7 @@ void CanBus_SendBrake(uint16_t brake_permille, uint8_t seq, bool emergency_force
 
 void CanBus_GetMotorFeedback(CanMotorFeedbackPayload_t *out);
 void CanBus_ResetMotorFeedback(void);
+bool CanBus_IsMotorFeedbackFresh(TickType_t now_tick);  /* 0x200 seen within MOTOR_FB_FRESH_TIMEOUT_MS */
 void CanBus_GetStats(uint32_t *ack_cnt, uint32_t *noack_cnt);
 
 #ifdef __cplusplus

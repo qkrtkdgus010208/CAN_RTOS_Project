@@ -25,6 +25,8 @@ static uint32_t      s_last_retry_ms = 0U;
 static volatile uint32_t s_can_ack_cnt   = 0U;
 static volatile uint32_t s_can_noack_cnt = 0U;
 static CanMotorFeedbackPayload_t s_motor_fb = {0};
+static volatile TickType_t s_motor_fb_tick = 0;
+static volatile bool       s_motor_fb_seen = false;
 
 static void enqueue_msg(const CanMsg_t *msg, bool urgent_front)
 {
@@ -237,7 +239,14 @@ void CanBus_ResetMotorFeedback(void)
 {
   taskENTER_CRITICAL();
   memset(&s_motor_fb, 0, sizeof(s_motor_fb));
+  s_motor_fb_seen = false;
   taskEXIT_CRITICAL();
+}
+
+bool CanBus_IsMotorFeedbackFresh(TickType_t now_tick)
+{
+  if (!s_motor_fb_seen) return false;
+  return (now_tick - s_motor_fb_tick) <= pdMS_TO_TICKS(MOTOR_FB_FRESH_TIMEOUT_MS);
 }
 
 void CanBus_GetStats(uint32_t *ack_cnt, uint32_t *noack_cnt)
@@ -278,6 +287,8 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
         rx_hdr.DLC >= sizeof(CanMotorFeedbackPayload_t))
     {
       memcpy(&s_motor_fb, rx_data, sizeof(s_motor_fb));
+      s_motor_fb_tick = xTaskGetTickCountFromISR();
+      s_motor_fb_seen = true;
     }
   }
 }

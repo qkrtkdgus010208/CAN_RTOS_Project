@@ -20,10 +20,10 @@
 
 | 파일 | 역할 |
 |---|---|
-| `Core/Inc/can_proto.h` | USB 3채널 분리 패킷 & STM32-to-STM32 CAN 공용 프로토콜, `EcuState_t`, 체크섬/상태명 헬퍼 |
+| `Core/Inc/can_proto.h` | USB 3채널 분리 패킷, 역방향 `'T'` 텔레메트리 필드, STM32-to-STM32 CAN 공용 프로토콜, `EcuState_t`, 체크섬/상태명 헬퍼 |
 | `Core/Inc/safety_io.h`, `Core/Src/safety_io.c` | `BTN0`~`BTN2` 디바운싱, 비상정지 `NC`/`NO` 배선 단선·단락 판정, 3색 LED + `LD2` 패턴 제어 |
-| `Core/Inc/can_bus.h`, `Core/Src/can_bus.c` | `CAN1`(500 kbps) 초기화, TX 큐/메일박스 펌프, 미응답 메일박스 복구, `0x050`/`0x101`~`0x103` 송신 및 `0x200` 피드백 수신 |
-| `Core/Inc/uart_log.h`, `Core/Src/uart_log.c` | FreeRTOS 뮤텍스 기반 `USART2` 텔레메트리 로거 |
+| `Core/Inc/can_bus.h`, `Core/Src/can_bus.c` | `CAN1`(500 kbps) 초기화, TX 큐/메일박스 펌프, 미응답 메일박스 복구, `0x050`/`0x101`~`0x103` 송신 및 `0x200` 피드백 수신(수신 시각 기록, 300 ms 신선도 판정) |
+| `Core/Inc/uart_log.h`, `Core/Src/uart_log.c` | FreeRTOS 뮤텍스 기반 `USART2` 텍스트 로그(`UartLog_Printf`) 및 바이너리 원자 송신(`UartLog_WriteBytes`) |
 | `Core/Inc/input_controller.h`, `Core/Src/input_controller.c` | ECU 상태머신, USB 슬라이딩 윈도우 파서 및 4개 FreeRTOS 태스크 조율 |
 | `Core/Src/main.c`, `Core/Src/stm32f1xx_it.c` | 클럭(64 MHz / PCLK1 32 MHz)·GPIO·USART2 초기화 및 Lock-free RXNE/CAN 인터럽트 |
 
@@ -31,7 +31,7 @@
 1. `SafetyInputTask` (Priority 3, 10 ms): 버튼·비상정지 폴링, ECU 상태 전이, LED 갱신, `0x050` 하트비트(20 Hz) 및 USB 타임아웃(500 ms) 감시
 2. `CanTxTask` (Priority 3, event): CAN TX 큐 처리, 버스 미응답 복구 및 `ECU_OFF` 시 잔여 메일박스 abort
 3. `SerialBridgeTask` (Priority 2, event): USB `'W'`/`'A'`/`'B'`/`'S'` 6바이트 패킷 복원 및 시동/상태별 CAN 전달
-4. `TelemetryTask` (Priority 1, 400 ms): `[INPUT_ECU]` 상태·입력·CAN 통계·모터 RPM/PWM 출력
+4. `TelemetryTask` (Priority 1, 50 ms): 바이너리 `'T'` 텔레메트리 6필드(RPM×10 부호 유지, PWM, 조향, 악셀, 브레이크, ECU 상태·플래그)를 20 Hz로 송신, 400 ms마다 `[INPUT_ECU]` 텍스트 상태 줄 출력(`m_rpm=±123.4`, `0x200` 끊김 시 `(no 0x200)`) — 패킷 형식은 `Jetson_Controller/README.md` 참고
 
 ---
 
