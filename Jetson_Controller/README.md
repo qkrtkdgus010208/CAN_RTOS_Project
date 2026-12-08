@@ -1,66 +1,67 @@
 # Jetson_Controller
 
-레이싱 휠(`PXN V9 Gen2`)과 페달 입력을 읽어 **휠(`W`), 악셀(`A`), 브레이크(`B`), 시스템(`S`) 독립 패킷**으로 분리한 뒤 USB CDC UART(`115200 8N1`)로 `Input_Controller`(FreeRTOS STM32)에 전달하는 Jetson 제어기입니다. (주행 컨트롤러는 외부 라이브러리 의존성 없음, 계기판만 `PySide6` 필요)
+> **외부 라이브러리 의존성 없는(Zero-Dependency) Python 3 레이싱 휠·페달 → USB 3채널 분리 컨트롤러** (계기판 `gauge_app.py`만 `PySide6` 필요)  
+> `PXN V9 Gen2` 레이싱 휠과 페달의 Linux `joydev`(`/dev/input/js0`) 이벤트를 논블로킹으로 읽어 **휠(`W`), 악셀(`A`), 브레이크(`B`), 시스템(`S`) 독립 6바이트 패킷**으로 직렬화한 뒤 USB CDC UART(`115200 8N1`)로 `Input_Controller`(STM32 FreeRTOS)에 전송합니다.
+
+<p align="center">
+  <img src="images/jetson_cockpit_hardware.jpg" alt="Jetson_Controller 하드웨어 및 데스크 구성 예시" width="90%" />
+</p>
 
 ---
 
-## 1. 전체 시스템 아키텍처
+## 1. 핵심 기능 및 설계 특징
+
+- **Zero-Dependency 순수 표준 라이브러리**: `os`, `fcntl`, `termios`, `selectors`, `struct`, `json`만으로 구현되어 Jetson/Linux 환경에서 별도 `pip` 패키지(`pyserial`, `pygame` 등) 설치 없이 즉시 실행됩니다.
+- **이벤트 기반 논블로킹 멀티플렉싱 (`selectors`)**: 휠 입력(`js0`), STM32 텔레메트리 수신(`ttyACM*`), 키보드 단축키(`stdin`)를 단일 이벤트 루프(10 ms 타임아웃)에서 처리하며 25 Hz 실시간 TUI 대시보드를 렌더링합니다.
+- **하드웨어 자동 탐색**:
+  - 휠 장치: `/sys/class/input/js*`의 USB VID/PID(`36e6:4001`, PXN V9 Gen2) 자동 매칭
+  - 시리얼 포트: `/dev/serial/by-id/*<stlink_serial>*`를 통해 `Input_Controller` ST-LINK 포트를 자동 식별 (포트 번호 변경에 강건)
+- **다중 소프트웨어 안전 인터록**:
+  - **Brake Override System (BOS)**: 브레이크 ≥ `50‰` (`5.0%`) 시 악셀 명령을 즉시 `0‰`로 강제 차단
+  - **USB 휠 단절 페일세이프**: `js0` 읽기 오류(`OSError`) 발생 시 `ESTOP + Accel=0 + Brake=1000 + Wheel=0` 안전 정지 버스트 4회 전송 후 종료
+  - **안전 종료 버스트**: 정상 종료(`q`) 또는 `Ctrl+C` 시에도 안전 정지 버스트 3회 전송
+- **바이너리 텔레메트리 → 계기판**: `Input_Controller`가 같은 USB UART로 보내는 `'T'` 텔레메트리(20 Hz)를 텍스트 로그와 분리(`RxStreamDemux`)·디코딩(`telemetry.py`)한 뒤, localhost UDP(JSON)로 별도 프로세스인 PySide6 계기판(`gauge_app.py`)에 전달합니다.
 
 ```text
-[PXN V9 Gen2 휠·페달] ──(USB /dev/input/js0)──▶ [Jetson_Controller]
-   │
-   └──(USB UART 115200 8N1: 'W' / 'A' / 'B' / 'S' 6바이트 분리 패킷)
-          │
-          ▼
-   [Input_Controller (STM32F103RB + FreeRTOS)]
-    · BTN0(시동), BTN1(재시작), 비상정지(NC/NO), 상태 LED 3종
-    · 시동 OFF(ECU_OFF): 모든 CAN 통신 차단
-    · 시동 ON: 휠(0x101) 동작 / RUN 상태에서 엑셀·브레이크(0x102/0x103) 전달
-          │
-          ════(CAN 500 kbps: PA11=CAN_RX, PA12=CAN_TX)════▶
-                                                           │
-                                                           ▼
-                                    [Motor_Controller (STM32F103RB + FreeRTOS)]
-                                     · 0x050 (ECU 상태)  → 시동 인가 / 모터 허용 / 비상 차단
-                                     · 0x101 (휠 신호)   → 시동 ON 시 앞바퀴 조향 서보 구동 (PA6)
-                                     · 0x102 (악셀 신호) → 가속 및 릴리즈 시 엔진 브레이크 감속
-                                     · 0x103 (브레이크)  → 급감속 제동 및 비상 즉시 정지
-                                     · 0x200 (피드백)    → 시동 ON 시 엔코더 RPM·PWM 역전송
-
 [Input_Controller] ──(같은 USB UART: 텍스트 로그 + 바이너리 'T' 텔레메트리 20 Hz)──▶ [drive_controller.py]
    └──(UDP 127.0.0.1:47800, JSON)──▶ [gauge_app.py 계기판 (PySide6 + QML, 별도 프로세스)]
 ```
 
 ---
 
-## 2. 모듈 구조
+## 2. 입력 신호 정규화 · 데드존 · Brake Override (BOS)
 
-| 파일 | 역할 |
-|---|---|
-| `drive_controller.py` | 메인 이벤트 루프 진입점 (`selectors` 기반 논블로킹 휠·UART·키보드 처리) |
-| `config.py` | `controller_config.json` 단일 로드용 타입 설정 모델 (`AppConfig`, `InputConfig`, `SerialConfig`, `DashboardConfig`) |
-| `wheel_reader.py` | Linux `joydev` 배치 읽기, 데드존·정규화, 브레이크 오버라이드/E-Stop/연결끊김 페일세이프 |
-| `serial_protocol.py` | 6바이트 3채널 분리 UART 프로토콜 직렬화/체크섬, ST-LINK 시리얼 기반 포트 자동 탐색, ECU 전원/재시작 제어 |
-| `dashboard.py` | 실시간 터미널 대시보드 렌더링 및 논블로킹 단축키 가드 (`TerminalKeyGuard`) |
-| `telemetry.py` | 바이너리 `'T'` 텔레메트리 디코딩·스냅샷 조립, RPM→km/h 환산, 계기판 UDP(JSON) 인코딩/송신 (stdlib) |
-| `gauge_app.py`, `qml/` | 자동차 계기판 GUI (`PySide6` + QML): 속도계, 페달 바, 조향, ECU 상태, NO SIGNAL |
-| `fake_telemetry.py` | 하드웨어 없이 계기판을 시험하는 가짜 텔레메트리 UDP 송신기 |
-| `controller_config.json` | 휠/페달 축 매핑, 데드존, 브레이크 오버라이드, UART/ST-LINK 시리얼, 계기판(`dashboard`) 설정 |
-| `test_controller.py` | 설정·정규화·안전 인터록·UART 패킷/채널 분리·텔레메트리 파싱/UDP 통합 단위 테스트 |
+`wheel_reader.py`는 Linux `joydev`의 16-bit signed 원시 값(`-32767 .. +32767`)을 임베디드 MCU가 부동소수점 연산 없이 처리할 수 있는 정수 퍼밀(`‰`, 0.1% 단위) 명령으로 변환합니다. 또한 연결 직후 Linux `joydev`가 합성 발행하는 초기 `JS_EVENT_INIT` 극단값(`±32767`)으로 인한 오조향을 필터링합니다.
+
+<p align="center">
+  <img src="images/signal_normalization_curves.png" alt="PXN V9 Gen2 입력 신호 정규화 및 Brake Override 특성 곡선" width="95%" />
+</p>
+
+| 채널 | `joydev` 축 | 원시 범위 | 출력 범위 | 기본 데드존 / 보정 |
+|---|---|---|---|---|
+| **조향 휠 (`W`)** | Axis `#0` (`ABS_X`) | `-32767` (좌) ~ `+32767` (우) | `-1000 .. +1000 ‰` | 중앙 데드존 `±2.0%`, `[b]` 키로 실시간 센터 오프셋 보정 |
+| **악셀 페달 (`A`)** | Axis `#2` (`ABS_Z`) | `-32767` (해제) ~ `+32767` (풀) | `0 .. 1000 ‰` | 하단 `2.0%` / 상단 `1.0%` 데드존, 브레이크 ≥ `50‰` 시 `0` 강제 |
+| **브레이크 (`B`)** | Axis `#5` (`ABS_RZ`) | `-32767` (해제) ~ `+32767` (풀) | `0 .. 1000 ‰` | 하단 `2.0%` / 상단 `1.0%` 데드존, E-Stop/단절 시 `1000` 강제 |
 
 ---
 
-## 3. USB 3채널 분리 패킷 형식 (`115200 8N1`)
+## 3. USB 3채널 분리 패킷 프로토콜 (`115200 8N1`)
 
-```text
-[0] 0xAA  | [1] channel ('W'|'A'|'B'|'S') | [2..3] int16 value (LE) | [4] seq | [5] XOR checksum
-checksum = B0 ^ B1 ^ B2 ^ B3 ^ B4 ^ 0x5A
-```
+단일 통합 패킷 대신 채널별 6바이트 독립 프레임을 사용하여, **변화된 채널만 최소 10 ms 간격(최대 100 Hz)으로 즉시 전송**하고 정지/유지 시에는 **40 ms 주기(25 Hz) Keepalive**로 `Input_Controller`의 500 ms 링크 감시를 충족합니다.
 
-- `W` (`0x57`): 조향 `-1000 .. +1000` (0.1% 단위)
-- `A` (`0x41`): 악셀 `0 .. 1000`
-- `B` (`0x42`): 브레이크 `0 .. 1000`
-- `S` (`0x53`): 시스템 상태/명령 비트마스크 (`0x01` 휠 연결, `0x02` Jetson E-Stop, `0x10` 시동 ON, `0x20` 시동 OFF, `0x40` 재시작)
+<p align="center">
+  <img src="images/usb_split_packet_format.png" alt="USB 3채널 분리 패킷 프로토콜 구조" width="95%" />
+</p>
+
+### 시스템 채널 (`'S'`, `0x53`) 비트마스크 정의
+
+| 비트 | 16진수 | 심볼 | 의미 |
+|---|---:|---|---|
+| bit 0 | `0x01` | `SYS_FLAG_WHEEL_CONNECTED` | PXN V9 Gen2 USB 정상 연결 상태 |
+| bit 1 | `0x02` | `SYS_FLAG_JETSON_ESTOP` | Jetson 소프트웨어 비상정지 활성 (`SPACE` 토글) |
+| bit 4 | `0x10` | `SYS_CMD_PWR_ON` | 원격 시동 ON 요청 (`p` 키) |
+| bit 5 | `0x20` | `SYS_CMD_PWR_OFF` | 원격 시동 OFF 요청 (`p` 키) |
+| bit 6 | `0x40` | `SYS_CMD_RESTART` | 비상정지 해제 후 원격 재시작 요청 (`r` 키) |
 
 ### 역방향 텔레메트리 `'T'` (`Input_Controller → Jetson`)
 
@@ -79,19 +80,93 @@ checksum = B0 ^ B1 ^ B2 ^ B3 ^ B4 ^ 0x5A
 
 ---
 
-## 4. 실행 및 테스트 방법
+## 4. 실시간 터미널 대시보드 미리보기
+
+`drive_controller.py`를 TTY 환경에서 실행하면 `dashboard.py`가 25 Hz 주기로 조향·악셀·브레이크 바 게이지, 16진수 패킷 바이트, 채널별 송신 카운터 및 `Input_Controller`로부터 역수신된 `[INPUT_ECU]` 텔레메트리(CAN 통계·모터 RPM/PWM)를 한 화면에 표시합니다.
+
+<p align="center">
+  <img src="images/dashboard_preview.png" alt="Jetson_Controller 실시간 터미널 대시보드 화면" width="95%" />
+</p>
+
+### 실시간 단축키 (`TerminalKeyGuard`, Enter 입력 불필요)
+
+| 키 | 동작 |
+|---|---|
+| `p` / `P` | `Input_Controller` 시동 **ON / OFF 토글** (최신 텔레메트리 상태 기반 자동 판별) |
+| `r` / `R` | 물리 E-Stop 해제 후 **ECU 재시작** (보드 `BTN1` 초록 버튼과 동일) |
+| `SPACE` | **Jetson E-Stop 토글** (활성 시 `Accel = 0`, `Brake = 1000‰`, `SYS_FLAG_JETSON_ESTOP` 송신) |
+| `b` / `B` | 현재 핸들 위치를 **조향 0% 중앙점으로 즉시 보정** |
+| `q` / `Q` | 안전 정지 버스트 3회 전송 후 깔끔하게 종료 |
+
+---
+
+## 5. 모듈 및 설정 파일 구조
+
+| 파일 | 역할 |
+|---|---|
+| `drive_controller.py` | 메인 진입점 — CLI 인자 파싱, `selectors` 논블로킹 이벤트 루프, 안전 종료 처리 |
+| `config.py` | `controller_config.json` 단일 로드용 불변 데이터클래스 (`AppConfig`, `InputConfig`, `SerialConfig`, `DashboardConfig`) |
+| `wheel_reader.py` | Linux `joydev` 배치 읽기(32 이벤트 단위), 데드존·정규화, BOS/E-Stop/연결끊김 페일세이프, VID/PID 자동 탐색 |
+| `serial_protocol.py` | 6바이트 분리 패킷 직렬화/역직렬화/체크섬, POSIX `termios` UART 드라이버, ST-LINK 시리얼 포트 자동 탐색, 텍스트/`'T'` 수신 스트림 분리(`RxStreamDemux`) |
+| `dashboard.py` | 25 Hz TUI 대시보드 렌더링 및 `tty.setcbreak` 기반 논블로킹 키보드 가드(`TerminalKeyGuard`) |
+| `telemetry.py` | 바이너리 `'T'` 텔레메트리 디코딩·스냅샷 조립, RPM→km/h 환산, 계기판 UDP(JSON) 인코딩/송신 (stdlib) |
+| `gauge_app.py`, `qml/` | 자동차 계기판 GUI (`PySide6` + QML): 속도계, 페달 바, 조향, ECU 상태, NO SIGNAL |
+| `fake_telemetry.py` | 하드웨어 없이 계기판을 시험하는 가짜 텔레메트리 UDP 송신기 |
+| `controller_config.json` | 휠/페달 축 매핑, 반전 여부, 데드존, BOS 임계값, ST-LINK 시리얼·보드레이트·Keepalive 주기, 계기판(`dashboard`) 설정 |
+| `test_controller.py` | 설정 로딩·정규화·BOS·E-Stop·연결끊김·패킷 체크섬·독립 채널 트리거·원격 시동 토글·텔레메트리 파싱/UDP 통합 단위 테스트 |
+
+### 주요 설정 (`controller_config.json`)
+```json
+{
+  "input": {
+    "device": "/dev/input/js0",
+    "vendor_id": "36e6",
+    "product_id": "4001",
+    "steering_axis": 0, "throttle_axis": 2, "brake_axis": 5,
+    "steering_deadzone_pct": 2.0,
+    "pedal_bottom_deadzone_pct": 2.0,
+    "pedal_top_deadzone_pct": 1.0
+  },
+  "safety": {
+    "brake_override_enabled": true,
+    "brake_override_threshold_permille": 50
+  },
+  "serial": {
+    "port": "/dev/ttyACM0",
+    "stlink_serial": "0669FF504857788667213946",
+    "baudrate": 115200,
+    "keepalive_hz": 25.0,
+    "max_channel_hz": 100.0
+  },
+  "dashboard": {
+    "udp_host": "127.0.0.1", "udp_port": 47800,
+    "wheel_diameter_mm": 65.0, "final_drive_ratio": 1.0,
+    "max_rpm": 300.0, "max_kmh": 5.0,
+    "stale_timeout_ms": 500
+  }
+}
+```
+
+---
+
+## 6. 실행 및 테스트 방법
 
 ### 주행 컨트롤러 실행
 ```bash
-cd /home/aidl/CAN_RTOS_Project/Jetson_Controller
+cd Jetson_Controller
 python3 drive_controller.py
 ```
 
-- **실행 단축키**: `p` 시동 ON/OFF 토글 · `r` E-Stop 해제 후 재시작 · `SPACE` Jetson E-Stop 토글 · `b` 핸들 센터 보정 · `q` 종료
-- **실행 옵션**:
-  - `--dry-run` : 시리얼 포트 없이 패킷 미리보기
-  - `--stream` : 대시보드 대신 송수신 로그 라인 출력
-  - `-p /dev/ttyACM1` : 시리얼 포트 수동 지정
+#### CLI 옵션
+| 옵션 | 설명 |
+|---|---|
+| `-c`, `--config <PATH>` | 사용자 지정 JSON 설정 파일 경로 |
+| `-p`, `--port <DEV>` | 시리얼 포트 수동 지정 (예: `-p /dev/ttyACM1`, 지정 시 ST-LINK 자동 탐색 우회) |
+| `--baud <BPS>` | UART 보드레이트 재정의 (기본값 `115200`) |
+| `--dry-run` | 시리얼 포트를 열지 않고 3채널 분리 패킷만 미리보기 |
+| `--stream` | 대시보드 대신 송수신 16진수 패킷 및 `[INPUT_ECU]` 수신 로그를 스트림 출력 |
+| `--duration <SEC>` | 지정 시간(초) 동안 실행 후 자동 안전 종료 (`0` = 무제한) |
+| `--no-udp` | 계기판(`gauge_app.py`)으로의 텔레메트리 UDP 전달 끄기 (기본: 켜짐) |
 
 ### 계기판 (`gauge_app.py`)
 
@@ -146,14 +221,9 @@ python3 fake_telemetry.py --scenario dropout  # 2초 송신 / 1초 끊김 반복
 
 `km/h = RPM / final_drive_ratio × π × wheel_diameter_mm / 1,000,000 × 60`
 
-### 단위 테스트
+### 단위 테스트 실행
+하드웨어(휠·STM32)가 연결되어 있지 않은 개발 PC에서도 모든 로직과 프로토콜을 검증할 수 있습니다.
 ```bash
-cd /home/aidl/CAN_RTOS_Project/Jetson_Controller
+cd Jetson_Controller
 python3 -m unittest test_controller.py -v
-```
-
-### STM32 펌웨어 빌드 및 플래싱
-```bash
-make -C /home/aidl/CAN_RTOS_Project/Input_Controller -j4 && make -C /home/aidl/CAN_RTOS_Project/Input_Controller flash
-make -C /home/aidl/CAN_RTOS_Project/Motor_Controller -j4 && make -C /home/aidl/CAN_RTOS_Project/Motor_Controller flash
 ```
