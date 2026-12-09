@@ -316,13 +316,13 @@ static void DriveControlTask(void *argument)
 }''', hl=(6, 12, 13, 14, 15, 16, 17, 18))
 
     code("c04_can_init.png", "④ CAN 초기화: 비트 타이밍과 수신 필터",
-         "Input_Controller/Core/Src/can_bus.c — 32 MHz / (4 × 16 TQ) = 500 kbps, 샘플 포인트 (1+13)/16 = 87.5 %", r'''
+         "Input_Controller/Core/Src/can_bus.c — 32 MHz / (4 × 16 TQ) = 500 kbps, 샘플 포인트 (1+12)/16 = 81.25 %", r'''
 hcan1.Instance                  = CAN1;
 hcan1.Init.Prescaler            = 4;     /* 32 MHz PCLK1 / (4 * 16 TQ) = 500 kbps */
 hcan1.Init.Mode                 = CAN_MODE_NORMAL;
 hcan1.Init.SyncJumpWidth        = CAN_SJW_1TQ;
-hcan1.Init.TimeSeg1             = CAN_BS1_13TQ;
-hcan1.Init.TimeSeg2             = CAN_BS2_2TQ;
+hcan1.Init.TimeSeg1             = CAN_BS1_12TQ;   /* sample point (1+12)/16 = 81.25 % */
+hcan1.Init.TimeSeg2             = CAN_BS2_3TQ;
 hcan1.Init.AutoBusOff           = ENABLE;   /* recover from bus-off by itself */
 hcan1.Init.AutoRetransmission   = ENABLE;   /* resend if no ACK / lost arbitration */
 hcan1.Init.TransmitFifoPriority = ENABLE;   /* send in request order */

@@ -80,7 +80,7 @@
 ## 5. FreeRTOS 아키텍처 및 모듈 구조
 
 ### 시스템 및 커널 설정
-- **MCU 클럭**: HSI + PLL = **64 MHz** (`APB1 PCLK1 = 32 MHz`, CAN1 보레이트 = `32 MHz / (4 × 16 TQ) = 500 kbps`)
+- **MCU 클럭**: HSI + PLL = **64 MHz** (`APB1 PCLK1 = 32 MHz`, CAN1 보레이트 = `32 MHz / (4 × 16 TQ) = 500 kbps`, 비트 타이밍 `Sync 1 + BS1 12 + BS2 3 TQ`, 샘플링 포인트 `(1+12)/16 = 81.25 %`, 두 보드 동일)
 - **FreeRTOS 커널**: Preemptive 스케줄링, Tick **1000 Hz (1 ms)**, `heap_4` **9 KB** (`20 KB SRAM` 최적화), `configCHECK_FOR_STACK_OVERFLOW = 2`, `configUSE_MALLOC_FAILED_HOOK = 1`
 - **NVIC 인터럽트 우선순위**: `NVIC_PRIORITYGROUP_4`, `CAN1 TX/RX0 = 5`, `USART2 = 6` (`configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY = 5` 준수)
 
