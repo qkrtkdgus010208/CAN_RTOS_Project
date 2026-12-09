@@ -6,7 +6,7 @@
 
 | # | 슬라이드 | 자료 | 말할 포인트 |
 |---|---|---|---|
-| 1 | 프로젝트 개요 | 하드웨어 사진, 배선도 | 핸들 → Jetson → Input ECU → CAN → Motor ECU |
+| 1 | 프로젝트 개요 | `diagrams/d02_architecture.png`, 하드웨어 사진, 배선도 | 핸들 → Jetson → Input ECU → CAN → Motor ECU |
 | 2 | RTOS 구조 | `tables/t01_rtos_tasks.png` | Task 7개, 우선순위 원칙 (안전·제어 3 > 통신 2 > 보고 1) |
 | 3 | 스케줄러 설정 | `tables/t02_rtos_config.png` | 선점형, 1 ms 틱, vTaskDelayUntil로 주기 고정 |
 | 4 | 부팅 순서 | `code/c01_rtos_startup.png` | main은 하드웨어만, Task 생성 후 스케줄러에 넘김 |

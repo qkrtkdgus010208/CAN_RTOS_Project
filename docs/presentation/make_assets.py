@@ -474,6 +474,86 @@ def make_fsm():
     save(fig, "diagrams", "d01_fsm.png")
 
 
+def make_architecture():
+    fig, ax = plt.subplots(figsize=(16, 9.6))
+    ax.set_xlim(0, 16.4)
+    ax.set_ylim(0, 10)
+    ax.axis("off")
+    C = {"pc": ("#e3eefc", "#257de0"), "ecu": ("#e6f4ea", "#2e7d32"), "io": ("#fff1e8", "#e8711c"),
+         "pw": ("#fdeaea", "#c62828"), "can": ("#f1f1f1", "#616161")}
+
+    def box(x, y, w, h, title, sub, kind, tfs=13):
+        fc, ec = C[kind]
+        ax.add_patch(FancyBboxPatch((x - w / 2, y - h / 2), w, h, boxstyle="round,pad=0.04,rounding_size=0.15",
+                                    fc=fc, ec=ec, lw=2))
+        if sub:
+            ax.text(x, y + h / 2 - 0.3, title, ha="center", va="center", fontsize=tfs, fontweight="bold")
+            ax.text(x, y - 0.12, sub, ha="center", va="center", fontsize=10, color="#333", linespacing=1.5)
+        else:
+            ax.text(x, y, title, ha="center", va="center", fontsize=tfs, fontweight="bold")
+
+    def arr(p1, p2, label="", color="#333", lx=0, ly=0, both=False, ls="-", rad=0.0, fs=10, ha="center"):
+        ax.add_patch(FancyArrowPatch(p1, p2, arrowstyle="<|-|>" if both else "-|>", mutation_scale=16,
+                                     color=color, lw=1.8, ls=ls, connectionstyle=f"arc3,rad={rad}",
+                                     shrinkA=2, shrinkB=2))
+        if label:
+            ax.text((p1[0] + p2[0]) / 2 + lx, (p1[1] + p2[1]) / 2 + ly, label, ha=ha, va="center",
+                    fontsize=fs, color=color if color != "#333" else TEXT,
+                    bbox=dict(fc="white", ec="none", pad=1.2), linespacing=1.4)
+
+    ax.text(8.2, 9.65, "시스템 구조: 핸들 → Jetson → Input ECU ─CAN─ Motor ECU → 모터·서보", ha="center",
+            fontsize=16, fontweight="bold")
+    # row 1: PC side
+    box(1.7, 7.8, 2.8, 1.2, "PXN V9", "핸들 · 페달 · MODE 버튼", "io")
+    box(7.0, 7.8, 6.0, 1.7, "Jetson Orin Nano  (Python)",
+        "입력 읽기 · 패킷 송신 · 대시보드 · CSV 로그 · 자동 시험\n안전: 브레이크 오버라이드 · 핸들 연결 감시 · E-Stop 키", "pc")
+    box(13.9, 7.8, 3.6, 1.2, "계기판", "PySide6 / QML", "pc")
+    arr((3.1, 7.8), (4.0, 7.8), "USB\njoydev", ly=0.55)
+    arr((10.0, 7.8), (12.1, 7.8), "UDP JSON\n20 Hz", ly=0.55)
+    # row 2: ECUs + CAN
+    box(2.9, 4.9, 5.2, 2.2, "Input ECU",
+        "STM32F103RB + FreeRTOS (Task 4)\nECU 상태 머신 · 비상정지 NC/NO 감시\n시동(빨강) · 재시작(초록) 버튼", "ecu")
+    box(13.6, 4.9, 5.2, 2.2, "Motor ECU",
+        "STM32F103RB + FreeRTOS (Task 3)\n50 Hz 구동 · 개루프 / PI 속도 제어\n300 ms CAN 워치독 · B1 비상정지", "ecu")
+    box(6.35, 4.9, 1.3, 0.8, "트랜시버 A", None, "can", tfs=10)
+    box(10.15, 4.9, 1.3, 0.8, "트랜시버 B", None, "can", tfs=10)
+    for dy in (0.09, -0.09):
+        ax.plot([7.0, 9.5], [4.9 + dy, 4.9 + dy], color="#424242", lw=3)
+    ax.text(8.25, 5.35, "CAN 500 kbps", ha="center", fontsize=12, fontweight="bold")
+    ax.text(8.25, 4.35, "→ 0x050 상태 · 0x101~0x103 조향/악셀/브레이크\n← 0x200 RPM·PWM·모드 피드백",
+            ha="center", va="top", fontsize=9.5, color="#333", linespacing=1.5)
+    ax.plot([5.5, 5.7], [4.9, 4.9], color="#424242", lw=2.5)
+    ax.plot([10.8, 11.0], [4.9, 4.9], color="#424242", lw=2.5)
+    # Jetson <-> Input
+    arr((5.2, 6.95), (3.6, 6.0), "USB CDC 115200\n↓ 'W/A/B/S' 명령 6바이트\n↑ 'T' 텔레메트리 20 Hz",
+        both=True, lx=-1.7, ly=0.0, ha="center")
+    # row 3: actuators and power
+    box(1.7, 1.5, 2.6, 1.1, "DC 서플라이", "8 ~ 9 V", "pw")
+    box(5.1, 1.5, 2.4, 1.1, "LM2596", "강압 5 V", "pw")
+    box(9.0, 1.5, 2.4, 1.1, "L298N", "모터 드라이버", "io")
+    box(12.4, 1.5, 2.6, 1.1, "DC 모터", "엔코더 11 PPR · 감속 9.6", "io")
+    box(15.3, 1.5, 1.8, 1.1, "조향 서보", "", "io")
+    arr((12.2, 3.8), (9.4, 2.05), "TIM4 PWM 2 kHz", lx=0.3, ly=0.2)
+    arr((10.2, 1.5), (11.1, 1.5))
+    arr((12.9, 2.05), (13.2, 3.8), "엔코더 A/B\n(TIM2)", lx=0.45, ly=-0.1, fs=9.5)
+    arr((15.0, 3.8), (15.3, 2.05), "TIM3\n50 Hz", lx=0.5, fs=9.5)
+    pw = "#c62828"
+    arr((3.0, 1.5), (3.9, 1.5), color=pw)
+    ax.plot([1.7, 1.7, 9.0], [0.95, 0.45, 0.45], color=pw, lw=1.6)
+    arr((9.0, 0.45), (9.0, 0.95), color=pw)
+    ax.text(5.6, 0.25, "모터 전원 8~9 V", ha="center", fontsize=9.5, color=pw)
+    ax.plot([5.1, 5.1, 15.3], [0.95, 0.7, 0.7], color=pw, lw=1.6, ls="--")
+    arr((15.3, 0.7), (15.3, 0.95), color=pw)
+    ax.text(13.6, 0.5, "서보 전원 5 V", ha="center", fontsize=9.5, color=pw)
+    # legend
+    for k, (kind, lab) in enumerate((("pc", "Jetson / PC"), ("ecu", "STM32 ECU"), ("can", "CAN"),
+                                     ("io", "입출력 장치"), ("pw", "전원"))):
+        fc, ec = C[kind]
+        ax.add_patch(plt.Rectangle((0.4 + k * 2.2, 9.0), 0.3, 0.25, fc=fc, ec=ec, lw=1.5))
+        ax.text(0.8 + k * 2.2, 9.12, lab, va="center", fontsize=10)
+    save(fig, "diagrams", "d02_architecture.png")
+
+
 if __name__ == "__main__":
     print("tables:")
     make_tables()
@@ -481,3 +561,4 @@ if __name__ == "__main__":
     make_code()
     print("diagrams:")
     make_fsm()
+    make_architecture()
