@@ -15,6 +15,7 @@
 - **이중 접점 비상정지(NC/NO) 실시간 진단**: 단순 누름 감지뿐 아니라 배선 단선(`SW_FAULT_OPEN`) 및 단락(`SW_FAULT_SHORT`)을 판별하며, NC 접점 개방 시 지연 없이 즉시 구동을 차단합니다.
 - **래치(Latch) 안전 복귀**: 비상정지 발생 시 스위치를 물리적으로 되돌린 뒤에도 `BTN1`(초록) 또는 Jetson 원격 재시작 명령(`'r'`)을 입력해야만 `ECU_RUN`으로 복귀합니다.
 - **Lock-free USB 3채널 브리지**: `USART2_IRQHandler`에서 `SR`/`DR` 레지스터를 직접 읽어 FreeRTOS 큐로 전달하고, 6바이트 슬라이딩 윈도우 파서로 `'W'`/`'A'`/`'B'`/`'S'` 프레임을 복원합니다.
+- **주행 모드(개루프/폐루프) 승인**: Jetson이 `'S'` 채널 `0x04`(`SPEED_MODE_REQ`)로 폐루프를 요청하면, `ECU_RUN`·Jetson 링크 정상·**정지 상태**(`0x200` PWM 0, |RPM| < 5, 악셀 0)일 때만 승인해 `0x050` `flags` bit3(`ECU_FLAG_SPEED_MODE`)으로 알립니다. RUN이 아니거나 모터 차단·링크 끊김 시 즉시 개루프로 되돌립니다.
 - **USB 링크 타임아웃 & CAN 미응답 복구**: 주행 중 Jetson USB 입력이 **500 ms** 이상 끊기면 비상 제동 프레임을 급송하며, CAN 버스 무응답 시 3 ms 대기 후 메일박스를 자동 Abort하여 RTOS 정지를 방지합니다.
 
 ---
@@ -79,7 +80,7 @@
 ## 5. FreeRTOS 아키텍처 및 모듈 구조
 
 ### 시스템 및 커널 설정
-- **MCU 클럭**: HSI + PLL = **64 MHz** (`APB1 PCLK1 = 32 MHz`, CAN1 보레이트 = `32 MHz / (4 × 16 TQ) = 500 kbps`)
+- **MCU 클럭**: HSI + PLL = **64 MHz** (`APB1 PCLK1 = 32 MHz`, CAN1 보레이트 = `32 MHz / (4 × 16 TQ) = 500 kbps`, 비트 타이밍 `Sync 1 + BS1 12 + BS2 3 TQ`, 샘플링 포인트 `(1+12)/16 = 81.25 %`, 두 보드 동일)
 - **FreeRTOS 커널**: Preemptive 스케줄링, Tick **1000 Hz (1 ms)**, `heap_4` **9 KB** (`20 KB SRAM` 최적화), `configCHECK_FOR_STACK_OVERFLOW = 2`, `configUSE_MALLOC_FAILED_HOOK = 1`
 - **NVIC 인터럽트 우선순위**: `NVIC_PRIORITYGROUP_4`, `CAN1 TX/RX0 = 5`, `USART2 = 6` (`configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY = 5` 준수)
 
@@ -91,19 +92,19 @@
 
 | 태스크명 | 우선순위 | 주기 / 트리거 | 스택 | 주요 역할 |
 |---|---:|---|---:|---|
-| `SafetyInputTask` | **3 (최고)** | 10 ms (`vTaskDelayUntil`) | 256 W | 버튼·비상정지 폴링, ECU 상태 전이, 3색 LED+LD2 갱신, `0x050` 하트비트(20 Hz), USB 500 ms 타임아웃 감시 |
+| `SafetyInputTask` | **3 (최고)** | 10 ms (`vTaskDelayUntil`) | 256 W | 버튼·비상정지 폴링, ECU 상태 전이, 주행 모드 승인(정지 시), 3색 LED+LD2 갱신, `0x050` 하트비트(20 Hz, 상태·모드 변화 시 즉시), USB 500 ms 타임아웃 감시 |
 | `CanTxTask` | **3 (최고)** | Event (`s_canTxQueue`, 100 ms 유휴) | 256 W | 24-슬롯 CAN TX 큐 펌핑, 3 ms 미응답 시 메일박스 Abort, `ECU_OFF` 시 잔여 송신 취소 |
 | `SerialBridgeTask` | **2** | Event (`s_uartRxQueue`) | 256 W | USB `'W'`/`'A'`/`'B'`/`'S'` 6바이트 슬라이딩 윈도우 복원·체크섬 검증 및 상태별 CAN 라우팅 |
-| `TelemetryTask` | **1** | 400 ms (`vTaskDelayUntil`) | 256 W | `UartLog` 뮤텍스를 통해 `[INPUT_ECU]` 상태·입력·CAN 통계·모터 RPM/PWM 출력 |
+| `TelemetryTask` | **1** | 50 ms (`vTaskDelayUntil`) | 256 W | 바이너리 `'T'` 텔레메트리 6필드(RPM×10 부호 유지, PWM, 조향, 악셀, 브레이크, ECU 상태·플래그) 20 Hz 송신, 400 ms마다 `[INPUT_ECU]` 텍스트 상태 줄 출력 (`UartLog` 뮤텍스로 보호) |
 
 ### 소스 모듈 구조 (`Core/`)
 
 | 파일 | 역할 |
 |---|---|
-| `Core/Inc/can_proto.h` | USB 3채널 분리 패킷 & STM32-to-STM32 CAN 공용 프로토콜, `EcuState_t`, 체크섬·상태명 헬퍼 (`Motor_Controller`와 동일) |
+| `Core/Inc/can_proto.h` | USB 3채널 분리 패킷, 역방향 `'T'` 텔레메트리 필드, STM32-to-STM32 CAN 공용 프로토콜, `EcuState_t`, 체크섬·상태명 헬퍼 (`Motor_Controller`와 동일) |
 | `Core/Inc/safety_io.h`, `Core/Src/safety_io.c` | `BTN0`~`BTN2` 20 ms 디바운싱, 비상정지 `NC`/`NO` 단선·단락 판정(30 ms 안정화), 3색 LED + `LD2` 점멸 제어 |
-| `Core/Inc/can_bus.h`, `Core/Src/can_bus.c` | `CAN1`(500 kbps) 초기화, TX 큐(일반 Back / 긴급 Front), 메일박스 복구, `0x050`/`0x101`~`0x103` 송신 및 `0x200` RX 콜백 |
-| `Core/Inc/uart_log.h`, `Core/Src/uart_log.c` | FreeRTOS 뮤텍스 기반 스레드 안전 `USART2` 텔레메트리 로거 |
+| `Core/Inc/can_bus.h`, `Core/Src/can_bus.c` | `CAN1`(500 kbps) 초기화, TX 큐(일반 Back / 긴급 Front), 메일박스 복구, `0x050`/`0x101`~`0x103` 송신 및 `0x200` RX 콜백(수신 시각 기록, 300 ms 신선도 판정) |
+| `Core/Inc/uart_log.h`, `Core/Src/uart_log.c` | FreeRTOS 뮤텍스 기반 스레드 안전 `USART2` 텍스트 로그(`UartLog_Printf`) 및 바이너리 원자 송신(`UartLog_WriteBytes`) |
 | `Core/Inc/input_controller.h`, `Core/Src/input_controller.c` | ECU 상태머신, USB 슬라이딩 윈도우 파서, 4개 FreeRTOS 태스크 및 스택 오버플로/힙 부족 안전 훅 |
 | `Core/Src/main.c`, `Core/Src/stm32f1xx_it.c`, `Core/Src/stm32f1xx_hal_msp.c` | 클럭(64 MHz)·GPIO·USART2·CAN1 MSP 초기화 및 Lock-free RXNE/CAN 인터럽트 |
 
@@ -120,14 +121,18 @@
 | `'B'` (`0x42`) | `0 .. 1000` (브레이크 0.1%) | `0x103` (`PEDAL_BRAKE`) | `ECU_RUN` (비상 시 `1000 + EMERGENCY` 강제 급송) |
 | `'S'` (`0x53`) | 상태/명령 비트마스크 | `0x050` (`ECU_STATUS`) | 상태 변화 즉시 + 시동 ON 시 20 Hz 주기 송신 |
 
-### UART2 텔레메트리 출력 예시 (400 ms 주기)
+### UART2 출력: 바이너리 `'T'` 텔레메트리 (50 ms) + 텍스트 로그 (400 ms)
+
+같은 USART2로 두 스트림이 섞여 나갑니다. 50 ms마다 USB 패킷과 같은 6바이트 형식(SOF `0xAA`, `[4]` = 필드 ID)의 `'T'` 프레임 7개(42 B)를 한 번에 보내고, 400 ms마다 아래 텍스트 줄을 출력합니다. 텍스트에는 `0xAA`가 없으므로 Jetson의 `RxStreamDemux`가 둘을 분리합니다. 필드 정의는 [`Jetson_Controller/README.md`](../Jetson_Controller/README.md) 3절(역방향 텔레메트리 `'T'`)을 참고하세요.
+
 ```text
-[INPUT_ECU] st=RUN en=1 | W=+325 A=640 B=0 | CAN ack=1482 err=0 m_rpm=214 m_pwm=64%
+[INPUT_ECU] st=RUN en=1 mode=PI | W=+325 A=640 B=0 | CAN ack=1482 err=0 m_rpm=+190.0 m_pwm=41%
 ```
 - `st`: 현재 ECU 상태 (`OFF` / `RUN` / `E-STOP` / `WAIT_RESTART` / `FAULT`)
 - `en`: 모터 구동 최종 허용 여부 (`1` = 허용, `0` = 차단)
+- `mode`: 이 ECU가 승인한 주행 모드 (`OPEN` = 개루프, `PI` = 폐루프 속도 제어)
 - `CAN ack / err`: 물리 CAN ACK 완료 수 / 버스 미응답(Abort) 카운트
-- `m_rpm / m_pwm`: `Motor_Controller`로부터 `0x200`으로 역전송된 실시간 엔코더 RPM 및 PWM 듀티
+- `m_rpm / m_pwm`: `Motor_Controller`로부터 `0x200`으로 역전송된 실시간 엔코더 RPM(부호 유지, 소수 1자리) 및 PWM 듀티. `0x200`이 300 ms 이상 끊기면 줄 끝에 `(no 0x200)`이 붙습니다.
 
 ---
 

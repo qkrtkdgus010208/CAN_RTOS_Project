@@ -9,10 +9,12 @@
   *        - 0x101 (WHEEL_STEER) -> Steering servo update (only when ignition ON)
   *        - 0x102 (PEDAL_ACCEL) -> Accel pedal target (only when ignition ON)
   *        - 0x103 (PEDAL_BRAKE) -> Brake pedal & emergency immediate stop
-  *   2. DriveControlTask   (Prio 3, 20ms) : Pedal physics, PWM ramp, servo slew,
-  *                                          B1 local E-Stop, and 300ms CAN watchdog
-  *   3. EncoderFeedbackTask(Prio 2, 100ms): TIM2 RPM sampling, ignition-gated CAN 0x200 TX,
-  *                                          LD2 status LED, and UART2 telemetry
+  *   2. DriveControlTask   (Prio 3, 20ms) : TIM2 encoder sampling, pedal physics,
+  *                                          open-loop PWM ramp or closed-loop PI speed
+  *                                          control, servo slew, B1 local E-Stop, and
+  *                                          300ms CAN watchdog
+  *   3. EncoderFeedbackTask(Prio 2, 100ms): Ignition-gated CAN 0x200 TX, LD2 status LED,
+  *                                          and UART2 telemetry
   ******************************************************************************
   */
 #include "motor_controller.h"
@@ -39,6 +41,7 @@ extern UART_HandleTypeDef huart2;
 static volatile EcuState_t s_ecu_state        = ECU_OFF;
 static volatile bool       s_ecu_motor_enable = false;
 static volatile bool       s_local_estop      = false;
+static volatile bool       s_speed_mode_req   = false;  /* ECU_FLAG_SPEED_MODE from 0x050 */
 
 static volatile uint16_t   s_accel_permille   = 0U;
 static volatile uint16_t   s_brake_permille   = 0U;
@@ -73,6 +76,7 @@ static void enter_ignition_off_state(void)
 {
   s_ecu_state        = ECU_OFF;
   s_ecu_motor_enable = false;
+  s_speed_mode_req   = false;
   s_can_ever_rx      = false;
   s_brake_permille   = 0U;
   stop_drive_and_clear_accel();
@@ -145,6 +149,7 @@ static void CanRxDispatchTask(void *argument)
           {
             s_ecu_state        = (EcuState_t)p.ecu_state;
             s_ecu_motor_enable = (p.motor_enable != 0U);
+            s_speed_mode_req   = ((p.flags & ECU_FLAG_SPEED_MODE) != 0U);
             mark_can_activity();
             if (s_ecu_motor_enable)
             {
@@ -214,13 +219,19 @@ static void CanRxDispatchTask(void *argument)
 static void DriveControlTask(void *argument)
 {
   (void)argument;
-  TickType_t last_wake = xTaskGetTickCount();
-  uint8_t    btn_prev  = 1U;
+  TickType_t last_wake   = xTaskGetTickCount();
+  uint32_t   last_enc_ms = HAL_GetTick();
+  uint8_t    btn_prev    = 1U;
 
   for (;;)
   {
     vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(CONTROL_PERIOD_MS));
     TickType_t now_tick = xTaskGetTickCount();
+    uint32_t   now_ms   = HAL_GetTick();
+
+    /* 0) Encoder RPM every tick: feeds both the PI loop and the 0x200 feedback */
+    MotorActuators_SampleEncoder(now_ms - last_enc_ms);
+    last_enc_ms = now_ms;
 
     /* 1) Local Nucleo B1 blue push-button emergency stop (cuts motor only) */
     uint8_t btn = (uint8_t)HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin);
@@ -235,7 +246,10 @@ static void DriveControlTask(void *argument)
     /* 2) Optional UART2 trim / stop keys */
     handle_uart_debug_keys();
 
-    /* 3) Safety interlock: CAN watchdog + Input ECU RUN enable */
+    /* 3) Drive mode: follow Input ECU's grant; the switch itself waits for standstill */
+    (void)MotorActuators_RequestSpeedMode(s_speed_mode_req);
+
+    /* 4) Safety interlock: CAN watchdog + Input ECU RUN enable (applies in both modes) */
     if (!is_can_link_alive(now_tick))
     {
       enter_ignition_off_state();
@@ -249,7 +263,7 @@ static void DriveControlTask(void *argument)
       MotorActuators_StepDrive(s_accel_permille, s_brake_permille);
     }
 
-    /* 4) Slew-rate-limited Steering Servo PWM update */
+    /* 5) Slew-rate-limited Steering Servo PWM update */
     MotorActuators_StepServo();
   }
 }
@@ -258,8 +272,7 @@ static void EncoderFeedbackTask(void *argument)
 {
   (void)argument;
   TickType_t last_wake     = xTaskGetTickCount();
-  uint32_t   last_enc_ms   = HAL_GetTick();
-  uint32_t   last_led_ms   = last_enc_ms;
+  uint32_t   last_led_ms   = HAL_GetTick();
   uint32_t   last_retry_ms = 0U;
   uint8_t    print_div     = 0U;
 
@@ -277,10 +290,16 @@ static void EncoderFeedbackTask(void *argument)
       (void)MotorCan_TryStart();
     }
 
-    MotorActuators_SampleEncoder(now_ms - last_enc_ms);
-    last_enc_ms = now_ms;
-
     int32_t rpm_x10 = MotorActuators_GetRpmX10();
+    int32_t tgt_x10 = MotorActuators_GetTargetRpmX10();
+    bool    spd_mode = MotorActuators_IsSpeedMode();
+    bool    stall    = MotorActuators_IsStallFault();
+    static bool stall_prev = false;
+    if (stall && !stall_prev)
+    {
+      UartLog_Printf("[MOTOR_ECU] STALL / ENCODER FAULT: motor cut (release accel to clear)\r\n");
+    }
+    stall_prev = stall;
     int     out_pct = MotorActuators_GetOutPct();
     int16_t steer   = MotorActuators_GetSteerPermille();
     int     pulse   = MotorActuators_GetPulseUs();
@@ -288,7 +307,7 @@ static void EncoderFeedbackTask(void *argument)
 
     if (can_ok && s_ecu_state != ECU_OFF)
     {
-      MotorCan_SendFeedback(rpm_x10, out_pct, steer, pulse);
+      MotorCan_SendFeedback(rpm_x10, out_pct, steer, pulse, spd_mode, tgt_x10, stall);
     }
 
     uint32_t blink_ms = (out_pct != 0) ? 100U : 500U;
@@ -304,10 +323,11 @@ static void EncoderFeedbackTask(void *argument)
       long rpm_abs = (long)(abs((int)rpm_x10) / 10);
 
       UartLog_Printf(
-          "[MOTOR_ECU] can=%s ecu=%s en=%u | W=%+d(%4dus) | A=%u B=%u spd=%ld‰(PWM %2d%%) | rpm=%ld | rx(S=%lu W=%lu A=%lu B=%lu)\r\n",
+          "[MOTOR_ECU] can=%s ecu=%s en=%u mode=%s | W=%+d(%4dus) | A=%u B=%u spd=%ld‰(PWM %2d%%) | rpm=%ld tgt=%ld | rx(S=%lu W=%lu A=%lu B=%lu)\r\n",
           can_ok ? "OK" : "WAIT",
           can_proto_ecu_state_name((uint8_t)s_ecu_state),
           s_ecu_motor_enable ? 1U : 0U,
+          stall ? "STALL" : (spd_mode ? "PI" : "OPEN"),
           (int)steer,
           pulse,
           (unsigned)s_accel_permille,
@@ -315,6 +335,7 @@ static void EncoderFeedbackTask(void *argument)
           (long)(MotorActuators_GetSpeedX10() / 10),
           out_pct,
           rpm_abs,
+          (long)(tgt_x10 / 10),
           (unsigned long)s_rx_stat_cnt,
           (unsigned long)s_rx_wheel_cnt,
           (unsigned long)s_rx_accel_cnt,

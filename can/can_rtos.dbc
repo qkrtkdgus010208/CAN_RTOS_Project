@@ -1,0 +1,95 @@
+VERSION "CAN_RTOS 1.0"
+
+
+NS_ :
+	NS_DESC_
+	CM_
+	BA_DEF_
+	BA_
+	VAL_
+	BA_DEF_DEF_
+	VAL_TABLE_
+
+BS_: 500000 : 0,0;
+
+BU_: INPUT_ECU MOTOR_ECU
+
+VAL_TABLE_ EcuState 4 "FAULT" 3 "WAIT_RESTART" 2 "ESTOP" 1 "RUN" 0 "OFF" ;
+
+
+BO_ 80 ECU_STATUS: 4 INPUT_ECU
+ SG_ EcuState : 0|8@1+ (1,0) [0|4] "" MOTOR_ECU
+ SG_ MotorEnable : 8|8@1+ (1,0) [0|1] "" MOTOR_ECU
+ SG_ JetsonLinkOk : 16|1@1+ (1,0) [0|1] "" MOTOR_ECU
+ SG_ HwEstopActive : 17|1@1+ (1,0) [0|1] "" MOTOR_ECU
+ SG_ JetsonEstop : 18|1@1+ (1,0) [0|1] "" MOTOR_ECU
+ SG_ SpeedMode : 19|1@1+ (1,0) [0|1] "" MOTOR_ECU
+ SG_ AliveCnt : 24|8@1+ (1,0) [0|255] "" MOTOR_ECU
+
+BO_ 257 WHEEL_STEER: 4 INPUT_ECU
+ SG_ SteerPct : 0|16@1- (0.1,0) [-100|100] "%" MOTOR_ECU
+ SG_ MotorEnable : 16|1@1+ (1,0) [0|1] "" MOTOR_ECU
+ SG_ Seq : 24|8@1+ (1,0) [0|255] "" MOTOR_ECU
+
+BO_ 258 PEDAL_ACCEL: 4 INPUT_ECU
+ SG_ AccelPct : 0|16@1+ (0.1,0) [0|100] "%" MOTOR_ECU
+ SG_ MotorEnable : 16|1@1+ (1,0) [0|1] "" MOTOR_ECU
+ SG_ Seq : 24|8@1+ (1,0) [0|255] "" MOTOR_ECU
+
+BO_ 259 PEDAL_BRAKE: 4 INPUT_ECU
+ SG_ BrakePct : 0|16@1+ (0.1,0) [0|100] "%" MOTOR_ECU
+ SG_ Emergency : 16|1@1+ (1,0) [0|1] "" MOTOR_ECU
+ SG_ Seq : 24|8@1+ (1,0) [0|255] "" MOTOR_ECU
+
+BO_ 512 MOTOR_FEEDBACK: 8 MOTOR_ECU
+ SG_ Rpm : 0|16@1- (0.1,0) [-3276.8|3276.7] "rpm" INPUT_ECU
+ SG_ PwmPct : 16|8@1- (1,0) [-100|100] "%" INPUT_ECU
+ SG_ SteerPct : 24|8@1- (1,0) [-100|100] "%" INPUT_ECU
+ SG_ ServoUs : 32|16@1+ (1,0) [0|65535] "us" INPUT_ECU
+ SG_ SpeedModeActive : 48|1@1+ (1,0) [0|1] "" INPUT_ECU
+ SG_ StallFault : 49|1@1+ (1,0) [0|1] "" INPUT_ECU
+ SG_ TargetRpm : 56|8@1+ (2,0) [0|510] "rpm" INPUT_ECU
+
+
+CM_ "CAN_RTOS drive-by-wire bus (500 kbps). Source of truth: Core/Inc/can_proto.h (identical in Input_Controller and Motor_Controller). All payloads are packed little-endian structs.";
+CM_ BU_ INPUT_ECU "Input_Controller (STM32F103RB): ECU state machine, USB->CAN gateway. Silent on the bus while ECU_OFF except one shutdown burst.";
+CM_ BU_ MOTOR_ECU "Motor_Controller (STM32F103RB): steering servo + L298N DC motor. 300 ms CAN watchdog locks actuators.";
+CM_ BO_ 80 "CanEcuStatusPayload_t. Heartbeat every 50 ms while ignition ON, plus immediately on state change.";
+CM_ SG_ 80 EcuState "EcuState_t. Motor drive is allowed only in RUN.";
+CM_ SG_ 80 MotorEnable "1 = RUN and safe, 0 = cut motor immediately.";
+CM_ SG_ 80 JetsonLinkOk "ECU_FLAG_JETSON_LINK_OK (flags bit0): USB link alive (500 ms) and Jetson reports the wheel connected.";
+CM_ SG_ 80 HwEstopActive "ECU_FLAG_HW_ESTOP_ACTIVE (flags bit1): physical E-Stop pressed or NC/NO wiring fault.";
+CM_ SG_ 80 JetsonEstop "ECU_FLAG_JETSON_ESTOP (flags bit2): Jetson software E-Stop.";
+CM_ SG_ 80 SpeedMode "ECU_FLAG_SPEED_MODE (flags bit3): closed-loop PI speed mode granted. Granted only at standstill in RUN; cleared on any non-drivable state.";
+CM_ SG_ 80 AliveCnt "Rolling counter 0..255.";
+CM_ BO_ 257 "CanWheelPayload_t. Event-driven from USB 'W' packets; forwarded in any ignition-ON state.";
+CM_ SG_ 257 SteerPct "steer_permille: -1000 (left) .. +1000 (right).";
+CM_ SG_ 257 MotorEnable "CAN_CTRL_FLAG_MOTOR_ENABLE (flags bit0).";
+CM_ BO_ 258 "CanAccelPayload_t. Event-driven from USB 'A' packets; only in RUN. Forced 0 on E-Stop / link loss / shutdown.";
+CM_ SG_ 258 AccelPct "accel_permille 0..1000.";
+CM_ SG_ 258 MotorEnable "CAN_CTRL_FLAG_MOTOR_ENABLE (flags bit0).";
+CM_ BO_ 259 "CanBrakePayload_t. Event-driven from USB 'B' packets; only in RUN. Forced 1000 + Emergency on E-Stop / link loss / shutdown.";
+CM_ SG_ 259 BrakePct "brake_permille 0..1000.";
+CM_ SG_ 259 Emergency "CAN_BRAKE_FLAG_EMERGENCY (flags bit0).";
+CM_ BO_ 512 "CanMotorFeedbackPayload_t. Every 100 ms while ignition ON; suppressed in ECU_OFF and on CAN watchdog timeout.";
+CM_ SG_ 512 Rpm "rpm_x10: gearbox output-shaft RPM from TIM2 quadrature encoder (11 PPR x4 x 9.6). Signed, negative = reverse.";
+CM_ SG_ 512 PwmPct "Applied L298N PWM duty, signed.";
+CM_ SG_ 512 SteerPct "Current steering -100..+100 %.";
+CM_ SG_ 512 ServoUs "Current servo pulse width (center 1850 us).";
+CM_ SG_ 512 SpeedModeActive "MOTOR_FB_FLAG_SPEED_MODE (flags bit0): Motor_Controller is running the closed-loop PI speed controller.";
+CM_ SG_ 512 StallFault "MOTOR_FB_FLAG_STALL_FAULT (flags bit1): duty >= 60 % with no encoder movement for 2 s (jammed wheel or lost encoder); motor cut until accel is released.";
+CM_ SG_ 512 TargetRpm "target_rpm_div2: closed-loop target RPM / 2 (0 in open loop or when no drive is requested).";
+
+BA_DEF_ BO_ "GenMsgCycleTime" INT 0 10000;
+BA_DEF_ BO_ "GenMsgSendType" ENUM "Cyclic","Event","CyclicAndEvent";
+BA_DEF_DEF_ "GenMsgCycleTime" 0;
+BA_DEF_DEF_ "GenMsgSendType" "Event";
+BA_ "GenMsgCycleTime" BO_ 80 50;
+BA_ "GenMsgSendType" BO_ 80 2;
+BA_ "GenMsgSendType" BO_ 257 1;
+BA_ "GenMsgSendType" BO_ 258 1;
+BA_ "GenMsgSendType" BO_ 259 1;
+BA_ "GenMsgCycleTime" BO_ 512 100;
+BA_ "GenMsgSendType" BO_ 512 0;
+
+VAL_ 80 EcuState 4 "FAULT" 3 "WAIT_RESTART" 2 "ESTOP" 1 "RUN" 0 "OFF" ;

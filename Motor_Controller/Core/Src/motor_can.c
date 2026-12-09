@@ -39,8 +39,8 @@ bool MotorCan_TryStart(void)
   hcan1.Init.Prescaler            = 4;     /* 32 MHz PCLK1 / (4 * 16 TQ) = 500 kbps */
   hcan1.Init.Mode                 = CAN_MODE_NORMAL;
   hcan1.Init.SyncJumpWidth        = CAN_SJW_1TQ;
-  hcan1.Init.TimeSeg1             = CAN_BS1_13TQ;
-  hcan1.Init.TimeSeg2             = CAN_BS2_2TQ;
+  hcan1.Init.TimeSeg1             = CAN_BS1_12TQ;   /* sample point (1+12)/16 = 81.25 % */
+  hcan1.Init.TimeSeg2             = CAN_BS2_3TQ;
   hcan1.Init.TimeTriggeredMode    = DISABLE;
   hcan1.Init.AutoBusOff           = ENABLE;
   hcan1.Init.AutoWakeUp           = ENABLE;
@@ -84,7 +84,8 @@ bool MotorCan_Receive(CanMsg_t *out, TickType_t wait_ticks)
   return xQueueReceive(s_canRxQueue, out, wait_ticks) == pdTRUE;
 }
 
-void MotorCan_SendFeedback(int32_t rpm_x10, int out_pct, int16_t steer_permille, int pulse_us)
+void MotorCan_SendFeedback(int32_t rpm_x10, int out_pct, int16_t steer_permille, int pulse_us,
+                           bool speed_mode, int32_t target_rpm_x10, bool stall_fault)
 {
   if (!s_can_started) return;
 
@@ -96,11 +97,18 @@ void MotorCan_SendFeedback(int32_t rpm_x10, int out_pct, int16_t steer_permille,
   if (rpm_x10 >  32767) rpm_x10 =  32767;
   if (rpm_x10 < -32768) rpm_x10 = -32768;
 
+  int32_t tgt_div2 = target_rpm_x10 / 20;          /* rpm*10 -> rpm/2 */
+  if (tgt_div2 < 0)   tgt_div2 = 0;
+  if (tgt_div2 > 255) tgt_div2 = 255;
+
   CanMotorFeedbackPayload_t fb = {
     .rpm_x10   = (int16_t)rpm_x10,
     .pwm_pct   = (int8_t)out_pct,
     .steer_pct = (int8_t)(steer_permille / 10),
     .servo_us  = (uint16_t)pulse_us,
+    .flags     = (uint8_t)((speed_mode ? MOTOR_FB_FLAG_SPEED_MODE : 0U) |
+                           (stall_fault ? MOTOR_FB_FLAG_STALL_FAULT : 0U)),
+    .target_rpm_div2 = (uint8_t)tgt_div2,
   };
 
   CAN_TxHeaderTypeDef tx_hdr = {0};

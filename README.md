@@ -21,7 +21,7 @@
 - **시동 연동 CAN 게이트 (`Ignition-Gated CAN`)**: 시동 OFF 상태에서는 `Input_Controller`가 모든 CAN 송신을 중단하고 잔여 메일박스를 Abort하여 버스 무통신 및 액추에이터 잠금을 보장합니다.
 - **채널 분리 비동기 전송**: 휠(`W`), 악셀(`A`), 브레이크(`B`), 시스템(`S`)을 독립 프레임으로 분리해 변화된 채널만 최소 10 ms 지연으로 즉각 반영하고, 유휴 시 25 Hz Keepalive를 유지합니다.
 - **실차형 종방향 주행 동역학 & 슬루율 보호**: `Motor_Controller` 내부 50 Hz 제어 루프에서 가속(약 3.0 s), 엔진 브레이크 자연 감속(약 5.0 s), 비례 제동/급제동(약 0.4 s) 및 서보·PWM 슬루율을 연산합니다.
-- **실시간 폐루프 텔레메트리**: `Motor_Controller`가 `TIM2` 엔코더 RPM과 실제 PWM 듀티를 `CAN 0x200`으로 역전송하고, `Input_Controller`가 이를 취합해 Jetson 터미널 대시보드까지 실시간으로 표시합니다.
+- **실시간 폐루프 텔레메트리**: `Motor_Controller`가 `TIM2` 엔코더 RPM과 실제 PWM 듀티를 `CAN 0x200`으로 역전송하고, `Input_Controller`가 이를 취합해 바이너리 `'T'` 텔레메트리(20 Hz)로 Jetson에 보내면, 터미널 대시보드와 PySide6 계기판(`gauge_app.py`)에 실시간으로 표시합니다.
 
 ---
 
@@ -72,6 +72,20 @@
 <p align="center">
   <img src="docs/images/can_protocol_map.png" alt="STM32 CAN 2.0A 통신 프로토콜 맵" width="98%" />
 </p>
+
+### CAN 데이터베이스 (`can/can_rtos.dbc`)
+
+모든 CAN 메시지·신호(ID, 비트 위치, 부호, 배율, 단위, 주기, `EcuState` 값 정의)를 표준 DBC 형식으로 정의했습니다. SavvyCAN, CANoe, Python `cantools` 등에서 그대로 불러와 버스를 해석할 수 있습니다.
+
+| ID | 메시지 | 송신 → 수신 | DLC | 주기 | 신호 |
+|---|---|---|---:|---|---|
+| `0x050` | `ECU_STATUS` | Input → Motor | 4 | 50 ms + 상태 변화 시 | `EcuState`, `MotorEnable`, `JetsonLinkOk`, `HwEstopActive`, `JetsonEstop`, `AliveCnt` |
+| `0x101` | `WHEEL_STEER` | Input → Motor | 4 | 이벤트 | `SteerPct` (0.1 %, 부호), `MotorEnable`, `Seq` |
+| `0x102` | `PEDAL_ACCEL` | Input → Motor | 4 | 이벤트 | `AccelPct` (0.1 %), `MotorEnable`, `Seq` |
+| `0x103` | `PEDAL_BRAKE` | Input → Motor | 4 | 이벤트 | `BrakePct` (0.1 %), `Emergency`, `Seq` |
+| `0x200` | `MOTOR_FEEDBACK` | Motor → Input | 6 | 100 ms | `Rpm` (0.1 rpm, 부호), `PwmPct`, `SteerPct`, `ServoUs` |
+
+`python3 can/test_dbc.py`는 펌웨어 헤더(`can_proto.h`)를 호스트 gcc로 컴파일해 만든 실제 페이로드 바이트를 DBC 정의로 디코딩하여 일치하는지 검증합니다(표준 라이브러리만 사용, `cantools`가 설치되어 있으면 함께 검증). 헤더를 바꾸면 DBC도 함께 갱신하세요.
 
 > Jetson ↔ `Input_Controller` 간 6바이트 USB 분리 프레임(`'W'`/`'A'`/`'B'`/`'S'`) 상세 구조는 [`Jetson_Controller/README.md`](Jetson_Controller/README.md#3-usb-3채널-분리-패킷-프로토콜-115200-8n1)를 참고하세요.
 

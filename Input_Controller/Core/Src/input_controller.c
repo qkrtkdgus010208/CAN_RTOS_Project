@@ -4,13 +4,15 @@
   * @brief   FreeRTOS Input_Controller Coordinator & Task Implementations
   *
   *  [FreeRTOS Tasks]
-  *   1. SafetyInputTask (Prio 3, 10ms) : Buttons, E-Stop NC/NO, LEDs, CAN 0x050
+  *   1. SafetyInputTask (Prio 3, 10ms) : Buttons, E-Stop NC/NO, LEDs, CAN 0x050,
+  *                                       closed-loop speed mode grant (standstill only)
   *   2. CanTxTask       (Prio 3, event): Pumps queued CAN frames to bxCAN mailboxes
   *   3. SerialBridgeTask(Prio 2, event): Parses split USB 'W'/'A'/'B'/'S' frames;
   *                                       All CAN comms require ignition ON (ECU != OFF),
   *                                       Wheel (0x101) active when ignition ON,
   *                                       Accel/Brake (0x102/0x103) gated by RUN
-  *   4. TelemetryTask   (Prio 1, 400ms): Reports ECU, USB, and CAN status on UART2
+  *   4. TelemetryTask   (Prio 1, 50ms) : Binary 'T' telemetry frames (20 Hz) on UART2,
+  *                                       plus a text status line every 400ms
   ******************************************************************************
   */
 #include "input_controller.h"
@@ -35,6 +37,7 @@ static volatile bool       s_powered        = false;
 static volatile bool       s_latched        = false;
 static volatile EcuState_t s_state          = ECU_OFF;
 static volatile uint8_t    s_pending_scmd   = 0U;
+static volatile bool       s_speed_mode     = false;  /* Closed-loop speed mode granted */
 
 static volatile int16_t    s_wheel_permille = 0;
 static volatile uint16_t   s_accel_permille = 0U;
@@ -79,6 +82,10 @@ static uint8_t build_ecu_flags(TickType_t now_tick)
   {
     flags |= ECU_FLAG_JETSON_ESTOP;
   }
+  if (s_speed_mode)
+  {
+    flags |= ECU_FLAG_SPEED_MODE;
+  }
   return flags;
 }
 
@@ -95,6 +102,38 @@ bool InputController_SteeringEnable(void)
 bool InputController_MotorEnable(void)
 {
   return (s_state == ECU_RUN) && ((s_jetson_flags & SERIAL_SYS_JETSON_ESTOP) == 0U);
+}
+
+/* Grants / revokes closed-loop speed mode. Any non-drivable state falls back to open
+ * loop at once; a change of mode is only accepted while the car is verifiably stopped
+ * (fresh 0x200 feedback with zero PWM and ~zero RPM, accel released).
+ * Returns true if the granted mode changed. */
+static bool update_speed_mode(TickType_t now_tick, bool motor_enable)
+{
+  bool prev = s_speed_mode;
+
+  if (!motor_enable || !is_jetson_link_alive(now_tick))
+  {
+    s_speed_mode = false;
+  }
+  else
+  {
+    bool req = ((s_jetson_flags & SERIAL_SYS_SPEED_MODE_REQ) != 0U);
+    if (req != s_speed_mode)
+    {
+      CanMotorFeedbackPayload_t fb;
+      CanBus_GetMotorFeedback(&fb);
+      bool standstill = CanBus_IsMotorFeedbackFresh(now_tick) &&
+                        (fb.pwm_pct == 0) &&
+                        (fb.rpm_x10 < 50) && (fb.rpm_x10 > -50) &&
+                        (s_accel_permille == 0U);
+      if (standstill)
+      {
+        s_speed_mode = req;
+      }
+    }
+  }
+  return s_speed_mode != prev;
 }
 
 /* ========================================================================== */
@@ -170,7 +209,8 @@ static void handle_serial_frame(uint8_t ch, int16_t val, uint8_t seq)
       {
         s_pending_scmd |= cmd_bits;
       }
-      s_jetson_flags = sys & (SERIAL_SYS_WHEEL_CONNECTED | SERIAL_SYS_JETSON_ESTOP);
+      s_jetson_flags = sys & (SERIAL_SYS_WHEEL_CONNECTED | SERIAL_SYS_JETSON_ESTOP |
+                              SERIAL_SYS_SPEED_MODE_REQ);
       if (InputController_SteeringEnable() &&
           (((s_jetson_flags & SERIAL_SYS_JETSON_ESTOP) != 0U) ||
            ((s_jetson_flags & SERIAL_SYS_WHEEL_CONNECTED) == 0U)))
@@ -271,9 +311,10 @@ static void SafetyInputTask(void *argument)
 
     bool cur_enable = InputController_MotorEnable();
     SafetyIO_UpdateLeds(now_ms, s_powered, s_state, cur_enable);
+    bool mode_changed = update_speed_mode(now_tick, cur_enable);
 
-    /* Immediate CAN safety broadcast on any state or enable change */
-    if (state_changed || (cur_enable != prev_enable))
+    /* Immediate CAN safety broadcast on any state, enable or drive-mode change */
+    if (state_changed || (cur_enable != prev_enable) || mode_changed)
     {
       uint8_t flags = build_ecu_flags(now_tick);
       if (s_state == ECU_OFF)
@@ -297,9 +338,10 @@ static void SafetyInputTask(void *argument)
           CanBus_SendBrake(1000U, alive_cnt, true);
         }
       }
-      UartLog_Printf("[INPUT_ECU] STATE=%s motor=%s\r\n",
+      UartLog_Printf("[INPUT_ECU] STATE=%s motor=%s mode=%s\r\n",
                      can_proto_ecu_state_name((uint8_t)s_state),
-                     cur_enable ? "ENABLE" : "CUT");
+                     cur_enable ? "ENABLE" : "CUT",
+                     s_speed_mode ? "PI" : "OPEN");
       last_hb_ms = now_ms;
     }
     prev_enable = cur_enable;
@@ -397,35 +439,93 @@ static void SerialBridgeTask(void *argument)
   }
 }
 
+static void put_telemetry_frame(uint8_t *dst, uint8_t field_id, int16_t value)
+{
+  uint16_t raw = (uint16_t)value;
+  dst[0] = SERIAL_SOF_BYTE;
+  dst[1] = SERIAL_CH_TELEMETRY;
+  dst[2] = (uint8_t)(raw & 0xFFU);
+  dst[3] = (uint8_t)(raw >> 8);
+  dst[4] = field_id;
+  dst[5] = can_proto_serial_checksum(dst);
+}
+
+/* Builds one full 'T' telemetry cycle (TLM_FIELD_COUNT frames, ECU field last). */
+static void build_telemetry_frames(uint8_t out[TLM_FIELD_COUNT * SERIAL_PACKET_SIZE],
+                                   const CanMotorFeedbackPayload_t *fb,
+                                   bool fb_fresh)
+{
+  uint8_t flags = 0U;
+  if (InputController_MotorEnable())                         flags |= TLM_FLAG_MOTOR_ENABLE;
+  if (fb_fresh)                                              flags |= TLM_FLAG_MOTOR_FB_FRESH;
+  if (SafetyIO_IsEstopActive())                              flags |= TLM_FLAG_HW_ESTOP;
+  if ((s_jetson_flags & SERIAL_SYS_JETSON_ESTOP) != 0U)      flags |= TLM_FLAG_JETSON_ESTOP;
+  /* Report the mode the Motor ECU actually runs, not just what was granted here */
+  if (fb_fresh && (fb->flags & MOTOR_FB_FLAG_SPEED_MODE) != 0U)  flags |= TLM_FLAG_SPEED_MODE;
+  if (fb_fresh && (fb->flags & MOTOR_FB_FLAG_STALL_FAULT) != 0U) flags |= TLM_FLAG_STALL_FAULT;
+
+  /* Never report a stale speed: zero motor values when 0x200 has gone quiet */
+  int16_t rpm_x10 = fb_fresh ? fb->rpm_x10 : 0;
+  int16_t pwm_pct = fb_fresh ? (int16_t)fb->pwm_pct : 0;
+  int16_t tgt_x10 = fb_fresh ? (int16_t)((int16_t)fb->target_rpm_div2 * 20) : 0;
+  int16_t ecu_val = (int16_t)(uint16_t)((uint16_t)(uint8_t)s_state | ((uint16_t)flags << 8));
+
+  put_telemetry_frame(&out[TLM_FIELD_RPM_X10 * SERIAL_PACKET_SIZE], TLM_FIELD_RPM_X10, rpm_x10);
+  put_telemetry_frame(&out[TLM_FIELD_PWM_PCT * SERIAL_PACKET_SIZE], TLM_FIELD_PWM_PCT, pwm_pct);
+  put_telemetry_frame(&out[TLM_FIELD_STEER   * SERIAL_PACKET_SIZE], TLM_FIELD_STEER,   s_wheel_permille);
+  put_telemetry_frame(&out[TLM_FIELD_ACCEL   * SERIAL_PACKET_SIZE], TLM_FIELD_ACCEL,   (int16_t)s_accel_permille);
+  put_telemetry_frame(&out[TLM_FIELD_BRAKE   * SERIAL_PACKET_SIZE], TLM_FIELD_BRAKE,   (int16_t)s_brake_permille);
+  put_telemetry_frame(&out[TLM_FIELD_TARGET_RPM_X10 * SERIAL_PACKET_SIZE], TLM_FIELD_TARGET_RPM_X10, tgt_x10);
+  put_telemetry_frame(&out[TLM_FIELD_ECU     * SERIAL_PACKET_SIZE], TLM_FIELD_ECU,     ecu_val);
+}
+
 static void TelemetryTask(void *argument)
 {
   (void)argument;
   TickType_t last_wake = xTaskGetTickCount();
+  uint8_t    text_div  = 0U;
+  uint8_t    frames[TLM_FIELD_COUNT * SERIAL_PACKET_SIZE];
 
   for (;;)
   {
-    vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(TELEMETRY_PRINT_PERIOD_MS));
+    vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(TELEMETRY_BIN_PERIOD_MS));
 
     CanMotorFeedbackPayload_t fb;
+    CanBus_GetMotorFeedback(&fb);
+    bool fb_fresh = CanBus_IsMotorFeedbackFresh(xTaskGetTickCount());
+
+    /* 20 Hz binary telemetry, written atomically under the UART log mutex */
+    build_telemetry_frames(frames, &fb, fb_fresh);
+    UartLog_WriteBytes(frames, sizeof(frames));
+
+    if (++text_div < (TELEMETRY_PRINT_PERIOD_MS / TELEMETRY_BIN_PERIOD_MS))
+    {
+      continue;
+    }
+    text_div = 0U;
+
     uint32_t ack_cnt = 0U;
     uint32_t err_cnt = 0U;
-    CanBus_GetMotorFeedback(&fb);
     CanBus_GetStats(&ack_cnt, &err_cnt);
 
-    int rpm_whole = (int)(fb.rpm_x10 / 10);
-    if (rpm_whole < 0) rpm_whole = -rpm_whole;
+    int rpm_x10 = fb_fresh ? (int)fb.rpm_x10 : 0;
+    int rpm_abs = (rpm_x10 < 0) ? -rpm_x10 : rpm_x10;
 
     UartLog_Printf(
-        "[INPUT_ECU] st=%s en=%u | W=%+d A=%u B=%u | CAN ack=%lu err=%lu m_rpm=%d m_pwm=%d%%\r\n",
+        "[INPUT_ECU] st=%s en=%u mode=%s | W=%+d A=%u B=%u | CAN ack=%lu err=%lu m_rpm=%c%d.%d m_pwm=%d%%%s\r\n",
         can_proto_ecu_state_name((uint8_t)s_state),
         InputController_MotorEnable() ? 1U : 0U,
+        s_speed_mode ? "PI" : "OPEN",
         (int)s_wheel_permille,
         (unsigned)s_accel_permille,
         (unsigned)s_brake_permille,
         (unsigned long)ack_cnt,
         (unsigned long)err_cnt,
-        rpm_whole,
-        (int)fb.pwm_pct);
+        (rpm_x10 < 0) ? '-' : '+',
+        rpm_abs / 10,
+        rpm_abs % 10,
+        fb_fresh ? (int)fb.pwm_pct : 0,
+        fb_fresh ? "" : " (no 0x200)");
   }
 }
 

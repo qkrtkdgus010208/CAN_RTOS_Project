@@ -18,6 +18,7 @@ class InputConfig:
     steering_axis: int = 0
     throttle_axis: int = 2
     brake_axis: int = 5
+    mode_button: int = 12   # Wheel button toggling open-loop / closed-loop speed mode (-1 = none)
     invert_steering: bool = False
     invert_throttle: bool = False
     invert_brake: bool = False
@@ -38,6 +39,7 @@ class InputConfig:
             steering_axis=int(inp.get("steering_axis", 0)),
             throttle_axis=int(inp.get("throttle_axis", 2)),
             brake_axis=int(inp.get("brake_axis", 5)),
+            mode_button=int(inp.get("mode_button", 12)),
             invert_steering=bool(inp.get("invert_steering", False)),
             invert_throttle=bool(inp.get("invert_throttle", False)),
             invert_brake=bool(inp.get("invert_brake", False)),
@@ -79,11 +81,43 @@ class SerialConfig:
 
 
 @dataclass(frozen=True)
+class DashboardConfig:
+    """Telemetry UDP link and instrument-cluster gauge settings."""
+
+    udp_host: str = "127.0.0.1"
+    udp_port: int = 47800
+    wheel_diameter_mm: float = 65.0
+    final_drive_ratio: float = 1.0
+    max_rpm: float = 300.0
+    max_kmh: float = 5.0
+    stale_timeout_ms: int = 500
+
+    @classmethod
+    def from_dict(cls, raw: Dict[str, Any]) -> "DashboardConfig":
+        d = raw.get("dashboard", {})
+        return cls(
+            udp_host=str(d.get("udp_host", "127.0.0.1")),
+            udp_port=int(d.get("udp_port", 47800)),
+            wheel_diameter_mm=float(d.get("wheel_diameter_mm", 65.0)),
+            final_drive_ratio=float(d.get("final_drive_ratio", 1.0)),
+            max_rpm=float(d.get("max_rpm", 300.0)),
+            max_kmh=float(d.get("max_kmh", 5.0)),
+            stale_timeout_ms=int(d.get("stale_timeout_ms", 500)),
+        )
+
+    @classmethod
+    def from_json(cls, config_path: str) -> "DashboardConfig":
+        with open(config_path, "r", encoding="utf-8") as fp:
+            return cls.from_dict(json.load(fp))
+
+
+@dataclass(frozen=True)
 class AppConfig:
     """Top-level configuration parsed once from controller_config.json."""
 
     input: InputConfig
     serial: SerialConfig
+    dashboard: DashboardConfig = DashboardConfig()
 
     @classmethod
     def from_json(cls, config_path: str) -> "AppConfig":
@@ -92,4 +126,5 @@ class AppConfig:
         return cls(
             input=InputConfig.from_dict(raw),
             serial=SerialConfig.from_dict(raw),
+            dashboard=DashboardConfig.from_dict(raw),
         )
