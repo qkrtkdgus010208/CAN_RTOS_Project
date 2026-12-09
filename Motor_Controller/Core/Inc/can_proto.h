@@ -59,6 +59,7 @@ extern "C" {
 #define TLM_FLAG_HW_ESTOP           0x04U
 #define TLM_FLAG_JETSON_ESTOP       0x08U
 #define TLM_FLAG_SPEED_MODE         0x10U  /* Motor_Controller reports closed-loop mode active */
+#define TLM_FLAG_STALL_FAULT        0x20U  /* Motor_Controller cut the motor: stall / encoder fault */
 
 /* ============================================================================
  * 2. CAN Bus Protocol (Input_Controller <-> Motor_Controller, 500 kbps, PA11/PA12)
@@ -78,6 +79,7 @@ extern "C" {
 #define CAN_CTRL_FLAG_MOTOR_ENABLE  0x01U
 #define CAN_BRAKE_FLAG_EMERGENCY    0x01U
 #define MOTOR_FB_FLAG_SPEED_MODE    0x01U  /* 0x200 flags: closed-loop speed control active */
+#define MOTOR_FB_FLAG_STALL_FAULT   0x02U  /* 0x200 flags: stall / encoder fault latched, motor cut */
 
 typedef enum
 {

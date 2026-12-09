@@ -57,6 +57,7 @@ class GaugeBackend(QObject):
             "rpm": 0.0, "kmh": 0.0, "pwm": 0, "steer": 0, "accel": 0, "brake": 0,
             "ecu_state": ECU_OFF, "ecu": "OFF", "motor_en": False, "motor_fresh": False,
             "hw_estop": False, "jetson_estop": False, "speed_mode": False, "target_rpm": 0.0,
+            "stall_fault": False,
         }
 
         self._sock = QUdpSocket(self)
@@ -115,6 +116,7 @@ class GaugeBackend(QObject):
     jetsonEstop = Property(bool, lambda s: bool(s._d["jetson_estop"]), notify=changed)
     speedMode = Property(bool, lambda s: bool(s._d["speed_mode"]), notify=changed)
     targetRpm = Property(float, lambda s: float(s._d["target_rpm"]), notify=changed)
+    stallFault = Property(bool, lambda s: bool(s._d["stall_fault"]), notify=changed)
     signalOk = Property(bool, lambda s: s._signal_ok, notify=changed)
     rxCount = Property(int, lambda s: s._rx_count, notify=changed)
     maxKmh = Property(float, lambda s: float(s._dash.max_kmh), constant=True)

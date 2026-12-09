@@ -461,7 +461,8 @@ static void build_telemetry_frames(uint8_t out[TLM_FIELD_COUNT * SERIAL_PACKET_S
   if (SafetyIO_IsEstopActive())                              flags |= TLM_FLAG_HW_ESTOP;
   if ((s_jetson_flags & SERIAL_SYS_JETSON_ESTOP) != 0U)      flags |= TLM_FLAG_JETSON_ESTOP;
   /* Report the mode the Motor ECU actually runs, not just what was granted here */
-  if (fb_fresh && (fb->flags & MOTOR_FB_FLAG_SPEED_MODE) != 0U) flags |= TLM_FLAG_SPEED_MODE;
+  if (fb_fresh && (fb->flags & MOTOR_FB_FLAG_SPEED_MODE) != 0U)  flags |= TLM_FLAG_SPEED_MODE;
+  if (fb_fresh && (fb->flags & MOTOR_FB_FLAG_STALL_FAULT) != 0U) flags |= TLM_FLAG_STALL_FAULT;
 
   /* Never report a stale speed: zero motor values when 0x200 has gone quiet */
   int16_t rpm_x10 = fb_fresh ? fb->rpm_x10 : 0;

@@ -85,7 +85,7 @@ bool MotorCan_Receive(CanMsg_t *out, TickType_t wait_ticks)
 }
 
 void MotorCan_SendFeedback(int32_t rpm_x10, int out_pct, int16_t steer_permille, int pulse_us,
-                           bool speed_mode, int32_t target_rpm_x10)
+                           bool speed_mode, int32_t target_rpm_x10, bool stall_fault)
 {
   if (!s_can_started) return;
 
@@ -106,7 +106,8 @@ void MotorCan_SendFeedback(int32_t rpm_x10, int out_pct, int16_t steer_permille,
     .pwm_pct   = (int8_t)out_pct,
     .steer_pct = (int8_t)(steer_permille / 10),
     .servo_us  = (uint16_t)pulse_us,
-    .flags     = speed_mode ? MOTOR_FB_FLAG_SPEED_MODE : 0U,
+    .flags     = (uint8_t)((speed_mode ? MOTOR_FB_FLAG_SPEED_MODE : 0U) |
+                           (stall_fault ? MOTOR_FB_FLAG_STALL_FAULT : 0U)),
     .target_rpm_div2 = (uint8_t)tgt_div2,
   };
 

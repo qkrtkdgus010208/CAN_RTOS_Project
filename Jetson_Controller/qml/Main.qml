@@ -61,7 +61,9 @@ Window {
             Lamp { text: "MOTOR EN"; on: gauge.motorEnable; onColor: "#43a047" }
             Lamp { text: "HW E-STOP"; on: gauge.hwEstop; onColor: "#e53935" }
             Lamp { text: "JETSON E-STOP"; on: gauge.jetsonEstop; onColor: "#e53935" }
-            Lamp { text: gauge.speedMode ? "PI SPEED" : "OPEN LOOP"; on: gauge.speedMode; onColor: "#1e88e5" }
+            Lamp { text: gauge.stallFault ? "STALL" : (gauge.speedMode ? "PI SPEED" : "OPEN LOOP")
+                   on: gauge.speedMode || gauge.stallFault
+                   onColor: gauge.stallFault ? "#e53935" : "#1e88e5" }
         }
 
         // ---- Left: pedals ----

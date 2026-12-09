@@ -76,7 +76,7 @@
 | 3 | `ACCEL` | 게이팅 후 악셀 permille |
 | 4 | `BRAKE` | 게이팅 후 브레이크 permille |
 | 5 | `TARGET_RPM_X10` | 폐루프 목표 RPM ×10 (개루프·정지 시 0, `0x200`의 2 RPM 단위) |
-| 6 | `ECU` | 하위 바이트 = `EcuState_t`, 상위 바이트 = 플래그 (`0x01` 모터 허용, `0x02` `0x200` 수신 정상(300 ms 이내), `0x04` HW E-Stop, `0x08` Jetson E-Stop, `0x10` Motor ECU가 실제 폐루프 동작 중) |
+| 6 | `ECU` | 하위 바이트 = `EcuState_t`, 상위 바이트 = 플래그 (`0x01` 모터 허용, `0x02` `0x200` 수신 정상(300 ms 이내), `0x04` HW E-Stop, `0x08` Jetson E-Stop, `0x10` Motor ECU가 실제 폐루프 동작 중, `0x20` 걸림/엔코더 고장으로 모터 차단) |
 
 `0x200`이 300 ms 이상 끊기면 RPM/PWM은 0으로 보내고 `0x02` 플래그를 내립니다(계기판에 `MOTOR LINK LOST` 표시).
 
@@ -182,11 +182,12 @@ python3 drive_controller.py
 python3 drive_controller.py --csv                        # logs/drive_20261209_140000.csv 자동 생성
 python3 plot_log.py logs/drive_20261209_140000.csv       # 같은 이름의 .png 저장 (pedal / PWM / RPM 3단)
 python3 plot_log.py logs/drive_20261209_140000.csv --t0 5 --t1 15 --show   # 5~15초 확대, 창으로 보기
+python3 compare_profile.py logs/drive_20261209_165137.csv   # --profile 로그: 단계별 개루프/폐루프 겹친 그래프 + 지표 표
 ```
 
 **개루프 vs 폐루프 비교 시험 (통제 조건)**: 바퀴를 띄우고 전압을 고정한 뒤 `python3 drive_controller.py --profile step --profile-repeat 2` → `p`로 시동. 시동이 RUN이 되면 자동으로 시작하며, 모드 전환은 정지 상태에서 Motor ECU가 실제로 전환된 것을 확인한 뒤 진행합니다. `SPACE`(Jetson E-Stop), 실제 브레이크 페달(≥ 10 %), 휠 분리, ECU가 RUN을 벗어나거나 텔레메트리가 0.5 s 이상 끊기면 **즉시 중단**하고 운전자에게 제어를 돌려준 뒤 안전 정지합니다.
 
-CSV 열: `t_s`(첫 행 기준 초), `ecu`, `motor_en`, `motor_fresh`, `hw_estop`, `jetson_estop`, `speed_mode`(1 = 폐루프), `steer`/`accel`/`brake`(‰), `pwm_pct`(부호 = 방향), `target_rpm`(폐루프 목표), `rpm`(엔코더 부호 그대로), `kmh`, `profile`(시험 구간 이름, 예: `PI-accel60`). 그래프에서 폐루프 구간은 PWM 축에 파란 띠, 목표 RPM은 RPM 축에 검은 점선으로 표시됩니다. 약 1초(20행)마다 디스크에 flush하며, 쓰기 오류가 나도 제어 루프는 멈추지 않습니다. `plot_log.py`만 `matplotlib`이 필요합니다.
+CSV 열: `t_s`(첫 행 기준 초), `ecu`, `motor_en`, `motor_fresh`, `hw_estop`, `jetson_estop`, `speed_mode`(1 = 폐루프), `stall_fault`(1 = 걸림/엔코더 고장 차단), `steer`/`accel`/`brake`(‰), `pwm_pct`(부호 = 방향), `target_rpm`(폐루프 목표), `rpm`(엔코더 부호 그대로), `kmh`, `profile`(시험 구간 이름, 예: `PI-accel60`). 그래프에서 폐루프 구간은 PWM 축에 파란 띠, 목표 RPM은 RPM 축에 검은 점선으로 표시됩니다. 약 1초(20행)마다 디스크에 flush하며, 쓰기 오류가 나도 제어 루프는 멈추지 않습니다. `plot_log.py`만 `matplotlib`이 필요합니다.
 
 ### 계기판 (`gauge_app.py`)
 

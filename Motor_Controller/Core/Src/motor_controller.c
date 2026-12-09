@@ -293,6 +293,13 @@ static void EncoderFeedbackTask(void *argument)
     int32_t rpm_x10 = MotorActuators_GetRpmX10();
     int32_t tgt_x10 = MotorActuators_GetTargetRpmX10();
     bool    spd_mode = MotorActuators_IsSpeedMode();
+    bool    stall    = MotorActuators_IsStallFault();
+    static bool stall_prev = false;
+    if (stall && !stall_prev)
+    {
+      UartLog_Printf("[MOTOR_ECU] STALL / ENCODER FAULT: motor cut (release accel to clear)\r\n");
+    }
+    stall_prev = stall;
     int     out_pct = MotorActuators_GetOutPct();
     int16_t steer   = MotorActuators_GetSteerPermille();
     int     pulse   = MotorActuators_GetPulseUs();
@@ -300,7 +307,7 @@ static void EncoderFeedbackTask(void *argument)
 
     if (can_ok && s_ecu_state != ECU_OFF)
     {
-      MotorCan_SendFeedback(rpm_x10, out_pct, steer, pulse, spd_mode, tgt_x10);
+      MotorCan_SendFeedback(rpm_x10, out_pct, steer, pulse, spd_mode, tgt_x10, stall);
     }
 
     uint32_t blink_ms = (out_pct != 0) ? 100U : 500U;
@@ -320,7 +327,7 @@ static void EncoderFeedbackTask(void *argument)
           can_ok ? "OK" : "WAIT",
           can_proto_ecu_state_name((uint8_t)s_ecu_state),
           s_ecu_motor_enable ? 1U : 0U,
-          spd_mode ? "PI" : "OPEN",
+          stall ? "STALL" : (spd_mode ? "PI" : "OPEN"),
           (int)steer,
           pulse,
           (unsigned)s_accel_permille,

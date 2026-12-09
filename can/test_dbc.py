@@ -54,11 +54,15 @@ CASES = [
      {"BrakePct": 100.0, "Emergency": 1, "Seq": 9}),
     (0x200, "CanMotorFeedbackPayload_t",
      {"rpm_x10": -2143, "pwm_pct": -64, "steer_pct": 33, "servo_us": 1850, "flags": 0, "target_rpm_div2": 0},
-     {"Rpm": -214.3, "PwmPct": -64, "SteerPct": 33, "ServoUs": 1850, "SpeedModeActive": 0, "TargetRpm": 0}),
+     {"Rpm": -214.3, "PwmPct": -64, "SteerPct": 33, "ServoUs": 1850, "SpeedModeActive": 0, "StallFault": 0, "TargetRpm": 0}),
+    (0x200, "CanMotorFeedbackPayload_t",
+     {"rpm_x10": 0, "pwm_pct": 0, "steer_pct": 0, "servo_us": 1850,
+      "flags": "MOTOR_FB_FLAG_SPEED_MODE | MOTOR_FB_FLAG_STALL_FAULT", "target_rpm_div2": 60},
+     {"Rpm": 0.0, "PwmPct": 0, "SteerPct": 0, "ServoUs": 1850, "SpeedModeActive": 1, "StallFault": 1, "TargetRpm": 120}),
     (0x200, "CanMotorFeedbackPayload_t",
      {"rpm_x10": 2997, "pwm_pct": 100, "steer_pct": -100, "servo_us": 2300,
       "flags": "MOTOR_FB_FLAG_SPEED_MODE", "target_rpm_div2": 150},
-     {"Rpm": 299.7, "PwmPct": 100, "SteerPct": -100, "ServoUs": 2300, "SpeedModeActive": 1, "TargetRpm": 300}),
+     {"Rpm": 299.7, "PwmPct": 100, "SteerPct": -100, "ServoUs": 2300, "SpeedModeActive": 1, "StallFault": 0, "TargetRpm": 300}),
 ]
 
 

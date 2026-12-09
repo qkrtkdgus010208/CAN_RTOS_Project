@@ -38,6 +38,11 @@ static int32_t          s_pi_i_mpct      = 0;   /* Integrator, milli-% */
 static int              s_kick_ticks     = 0;
 static int              s_stall_ticks    = 0;   /* Ticks stalled since the last kick ended */
 static int              s_kick_retries   = 0;
+static bool             s_was_stalled    = true;
+
+/* Stall / encoder-fault guard */
+static volatile bool    s_stall_fault    = false;
+static int              s_fault_ticks    = 0;
 
 static inline int clampi(int v, int lo, int hi)
 {
@@ -78,6 +83,23 @@ static void motor_hw_write(int pct)
   __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, ccr);
 }
 
+/* Open-loop duty curve in milli-% (same mapping as speed_permille_to_pwm_pct, finer) */
+static int32_t open_loop_duty_mpct(int speed_permille)
+{
+  if (speed_permille < 15) return 0;
+  int32_t span = (int32_t)(MOTOR_PWM_MAX_PERCENT - MOTOR_PWM_MIN_PERCENT) * 1000;
+  int32_t mp   = (int32_t)MOTOR_PWM_MIN_PERCENT * 1000 + (span * (speed_permille - 15)) / 985;
+  int32_t hi   = (int32_t)MOTOR_PWM_MAX_PERCENT * 1000;
+  return (mp > hi) ? hi : mp;
+}
+
+/* RPM (x10) that a given duty produces under nominal conditions (motor model) */
+static int32_t nominal_rpm_x10(int32_t duty_mpct)
+{
+  int32_t r = ((duty_mpct - (int32_t)PI_FF_BIAS_PCT * 1000) * 10) / PI_FF_MPCT_PER_RPM;
+  return (r < 0) ? 0 : r;
+}
+
 static int speed_permille_to_pwm_pct(int speed_permille)
 {
   if (speed_permille < 15) return 0;
@@ -109,6 +131,7 @@ static void pi_reset(void)
   s_kick_ticks     = 0;
   s_stall_ticks    = 0;
   s_kick_retries   = 0;
+  s_was_stalled    = true;
   s_target_rpm_x10 = 0;
 }
 
@@ -117,6 +140,18 @@ static int speed_pi_step(int32_t target_rpm_x10, int out_pct)
 {
   int32_t meas = s_rpm_x10;
   int32_t err  = target_rpm_x10 - meas;
+
+  int16_t last_d  = s_enc_last_d;
+  bool    turning = (last_d >= KICK_DONE_COUNTS) || (last_d <= -KICK_DONE_COUNTS);
+  bool    stalled = !turning && (meas < KICK_DONE_RPM * 10);
+
+  /* Break-away: whatever the integrator piled up while the wheel was stuck is far more
+   * than the rolling wheel needs (static >> kinetic friction) and would overshoot. */
+  if (s_was_stalled && !stalled)
+  {
+    s_pi_i_mpct = 0;
+  }
+  s_was_stalled = stalled;
 
   int32_t ff_mpct = (int32_t)PI_FF_BIAS_PCT * 1000 + (PI_FF_MPCT_PER_RPM * target_rpm_x10) / 10;
   int32_t p_mpct  = (PI_KP_X1000 * err) / 10;
@@ -140,9 +175,6 @@ static int speed_pi_step(int32_t target_rpm_x10, int out_pct)
 
   /* Stiction kick: from standstill give a short high duty. It ends on the newest 20 ms
    * encoder sample (the 100 ms RPM window would lag and over-kick). */
-  int16_t last_d = s_enc_last_d;
-  bool turning = (last_d >= KICK_DONE_COUNTS) || (last_d <= -KICK_DONE_COUNTS);
-  bool stalled = !turning && (meas < KICK_DONE_RPM * 10);
   if (stalled && s_kick_ticks < KICK_MAX_TICKS)
   {
     s_kick_ticks++;
@@ -210,6 +242,7 @@ bool MotorActuators_RequestSpeedMode(bool enable)
 }
 
 bool    MotorActuators_IsSpeedMode(void)      { return s_speed_mode; }
+bool    MotorActuators_IsStallFault(void)     { return s_stall_fault; }
 int32_t MotorActuators_GetTargetRpmX10(void)  { return s_target_rpm_x10; }
 
 void MotorActuators_SetSteeringTarget(int16_t steer_permille)
@@ -247,6 +280,21 @@ void MotorActuators_StepDrive(uint16_t accel_permille, uint16_t brake_permille)
   int32_t spd   = s_speed_x10;
   int32_t accel = (int32_t)accel_permille;
   int32_t brake = (int32_t)brake_permille;
+
+  /* Latched stall / encoder fault: motor stays off until the driver releases the accel */
+  if (s_stall_fault)
+  {
+    if (accel < 20)
+    {
+      s_stall_fault = false;
+      s_fault_ticks = 0;
+    }
+    else
+    {
+      MotorActuators_ImmediateStop();
+      return;
+    }
+  }
 
   if (brake >= 20)
   {
@@ -292,14 +340,30 @@ void MotorActuators_StepDrive(uint16_t accel_permille, uint16_t brake_permille)
   }
   else
   {
-    /* Closed loop: virtual speed -> target RPM, PI (+ feed-forward, kick) -> duty */
-    s_target_rpm_x10 = (spd * SPEED_MAX_RPM) / 1000;   /* spd 10000 -> SPEED_MAX_RPM * 10 */
-    if (s_target_rpm_x10 < SPEED_MIN_RPM * 10)
-    {
-      s_target_rpm_x10 = SPEED_MIN_RPM * 10;            /* Skip the stick-slip crawl band */
-    }
+    /* Closed loop: virtual speed -> same open-loop duty -> its nominal RPM = target,
+     * then PI (+ feed-forward, kick) picks the duty that actually achieves it */
+    s_target_rpm_x10 = nominal_rpm_x10(open_loop_duty_mpct((int)(spd / 10)));
     s_out_pct        = speed_pi_step(s_target_rpm_x10, s_out_pct);
   }
+
+  /* Stall / encoder-fault guard (both modes) */
+  int16_t last_d = s_enc_last_d;
+  bool no_motion = (last_d < KICK_DONE_COUNTS) && (last_d > -KICK_DONE_COUNTS) &&
+                   (s_rpm_x10 < KICK_DONE_RPM * 10) && (s_rpm_x10 > -KICK_DONE_RPM * 10);
+  if (s_out_pct >= STALL_FAULT_PCT && no_motion)
+  {
+    if (++s_fault_ticks >= STALL_FAULT_TICKS)
+    {
+      s_stall_fault = true;
+      MotorActuators_ImmediateStop();
+      return;
+    }
+  }
+  else
+  {
+    s_fault_ticks = 0;
+  }
+
   motor_hw_write(s_out_pct);
 }
 

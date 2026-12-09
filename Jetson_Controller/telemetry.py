@@ -42,6 +42,7 @@ TLM_FLAG_MOTOR_FB_FRESH = 0x02
 TLM_FLAG_HW_ESTOP = 0x04
 TLM_FLAG_JETSON_ESTOP = 0x08
 TLM_FLAG_SPEED_MODE = 0x10
+TLM_FLAG_STALL_FAULT = 0x20
 
 # Mirrors EcuState_t / can_proto_ecu_state_name() in can_proto.h
 ECU_OFF, ECU_RUN, ECU_ESTOP, ECU_WAIT_RESTART, ECU_FAULT = range(5)
@@ -128,6 +129,11 @@ class TelemetrySnapshot:
         """True if Motor_Controller runs the closed-loop PI speed controller."""
         return bool(self.flags & TLM_FLAG_SPEED_MODE)
 
+    @property
+    def stall_fault(self) -> bool:
+        """True if Motor_Controller cut the motor for a stall / encoder fault."""
+        return bool(self.flags & TLM_FLAG_STALL_FAULT)
+
 
 class TelemetryAssembler:
     """Accumulates 'T' fields; the ECU field commits a TelemetrySnapshot."""
@@ -184,6 +190,7 @@ def encode_udp(snap: TelemetrySnapshot, kmh: float, seq: int = 0) -> bytes:
         "brake": snap.brake_permille,
         "target_rpm": round(snap.target_rpm, 1),
         "speed_mode": snap.speed_mode,
+        "stall_fault": snap.stall_fault,
         "ecu_state": snap.ecu_state,
         "ecu": snap.ecu_name,
         "motor_en": snap.motor_enable,
@@ -213,6 +220,7 @@ def decode_udp(data: bytes) -> Optional[Dict[str, Any]]:
             "brake": int(msg.get("brake", 0)),
             "target_rpm": float(msg.get("target_rpm", 0.0)),
             "speed_mode": bool(msg.get("speed_mode", False)),
+            "stall_fault": bool(msg.get("stall_fault", False)),
             "ecu_state": int(msg.get("ecu_state", ECU_OFF)),
             "ecu": str(msg.get("ecu", "UNK")),
             "motor_en": bool(msg.get("motor_en", False)),
@@ -263,7 +271,7 @@ class TelemetryCsvLogger:
 
     COLUMNS = (
         "t_s", "ecu", "motor_en", "motor_fresh", "hw_estop", "jetson_estop",
-        "speed_mode", "steer", "accel", "brake", "pwm_pct", "target_rpm", "rpm", "kmh",
+        "speed_mode", "stall_fault", "steer", "accel", "brake", "pwm_pct", "target_rpm", "rpm", "kmh",
         "profile",
     )
     FLUSH_EVERY = 20  # rows (~1 s at 20 Hz): bounded data loss if the process is killed
@@ -292,6 +300,7 @@ class TelemetryCsvLogger:
                 f"{snap.mono - self._t0:.3f}", snap.ecu_name,
                 int(snap.motor_enable), int(snap.motor_fb_fresh),
                 int(snap.hw_estop), int(snap.jetson_estop), int(snap.speed_mode),
+                int(snap.stall_fault),
                 snap.steer_permille, snap.accel_permille, snap.brake_permille,
                 snap.pwm_pct, f"{snap.target_rpm:.1f}", f"{snap.rpm:.1f}", f"{kmh:.3f}",
                 label,

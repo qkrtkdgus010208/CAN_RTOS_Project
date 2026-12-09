@@ -47,6 +47,7 @@ BO_ 512 MOTOR_FEEDBACK: 8 MOTOR_ECU
  SG_ SteerPct : 24|8@1- (1,0) [-100|100] "%" INPUT_ECU
  SG_ ServoUs : 32|16@1+ (1,0) [0|65535] "us" INPUT_ECU
  SG_ SpeedModeActive : 48|1@1+ (1,0) [0|1] "" INPUT_ECU
+ SG_ StallFault : 49|1@1+ (1,0) [0|1] "" INPUT_ECU
  SG_ TargetRpm : 56|8@1+ (2,0) [0|510] "rpm" INPUT_ECU
 
 
@@ -76,6 +77,7 @@ CM_ SG_ 512 PwmPct "Applied L298N PWM duty, signed.";
 CM_ SG_ 512 SteerPct "Current steering -100..+100 %.";
 CM_ SG_ 512 ServoUs "Current servo pulse width (center 1850 us).";
 CM_ SG_ 512 SpeedModeActive "MOTOR_FB_FLAG_SPEED_MODE (flags bit0): Motor_Controller is running the closed-loop PI speed controller.";
+CM_ SG_ 512 StallFault "MOTOR_FB_FLAG_STALL_FAULT (flags bit1): duty >= 60 % with no encoder movement for 2 s (jammed wheel or lost encoder); motor cut until accel is released.";
 CM_ SG_ 512 TargetRpm "target_rpm_div2: closed-loop target RPM / 2 (0 in open loop or when no drive is requested).";
 
 BA_DEF_ BO_ "GenMsgCycleTime" INT 0 10000;

@@ -75,6 +75,8 @@ def _format_telemetry(sender: UsbSerialSplitSender, dash_cfg: DashboardConfig) -
         return f"NO SIGNAL (last {age_ms / 1000.0:.1f}s ago)"
     kmh = rpm_to_kmh(snap.rpm, dash_cfg.wheel_diameter_mm, dash_cfg.final_drive_ratio)
     motor = "" if snap.motor_fb_fresh else "  [MOTOR LINK LOST]"
+    if snap.stall_fault:
+        motor += "  !! STALL/ENCODER FAULT: motor cut, release accel !!"
     target = f" target={snap.target_rpm:5.1f}" if snap.speed_mode else ""
     return (
         f"st={snap.ecu_name} rpm={snap.rpm:+7.1f}{target} speed={kmh:+6.2f} km/h "
