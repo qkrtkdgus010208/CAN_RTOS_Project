@@ -75,10 +75,21 @@ def _format_telemetry(sender: UsbSerialSplitSender, dash_cfg: DashboardConfig) -
         return f"NO SIGNAL (last {age_ms / 1000.0:.1f}s ago)"
     kmh = rpm_to_kmh(snap.rpm, dash_cfg.wheel_diameter_mm, dash_cfg.final_drive_ratio)
     motor = "" if snap.motor_fb_fresh else "  [MOTOR LINK LOST]"
+    target = f" target={snap.target_rpm:5.1f}" if snap.speed_mode else ""
     return (
-        f"st={snap.ecu_name} rpm={snap.rpm:+7.1f} speed={kmh:+6.2f} km/h "
+        f"st={snap.ecu_name} rpm={snap.rpm:+7.1f}{target} speed={kmh:+6.2f} km/h "
         f"pwm={snap.pwm_pct:+4d}%{motor}"
     )
+
+
+def _format_drive_mode(cmd: ControlCommand, sender: UsbSerialSplitSender) -> str:
+    want = "PI (closed loop)" if cmd.speed_mode_req else "OPEN loop"
+    snap = sender.latest_telemetry
+    if snap is None:
+        return f"requested {want} | active ?"
+    active = "PI (closed loop)" if snap.speed_mode else "OPEN loop"
+    pending = "" if snap.speed_mode == cmd.speed_mode_req else "  (switches when stopped & accel released)"
+    return f"requested {want} | active {active}{pending}"
 
 
 def render_dashboard(
@@ -113,7 +124,7 @@ def render_dashboard(
             f"Brake=#{reader.cfg.brake_axis}"
         ),
         f"USB Link : {link_banner}",
-        "Keys     : [SPACE] E-Stop  [p] Toggle ECU Power  [r] ECU Restart  [b] Center Wheel  [q] Quit",
+        "Keys     : [SPACE] E-Stop  [p] ECU Power  [r] ECU Restart  [m]/wheel MODE Drive Mode  [b] Center  [q] Quit",
     ]
     if user_notice:
         lines.append(f"Notice   : {user_notice}")
@@ -122,6 +133,7 @@ def render_dashboard(
         [
             "=" * 100,
             f"Safety   : {safety_str}",
+            f"Drive    : {_format_drive_mode(cmd, sender)}",
             "-" * 100,
             (
                 f"{'Channel':<15} {'Raw js0':>8} {'Command':>9} {'Percent':>9}  "

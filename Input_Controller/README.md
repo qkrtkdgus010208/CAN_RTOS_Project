@@ -15,6 +15,7 @@
 - **이중 접점 비상정지(NC/NO) 실시간 진단**: 단순 누름 감지뿐 아니라 배선 단선(`SW_FAULT_OPEN`) 및 단락(`SW_FAULT_SHORT`)을 판별하며, NC 접점 개방 시 지연 없이 즉시 구동을 차단합니다.
 - **래치(Latch) 안전 복귀**: 비상정지 발생 시 스위치를 물리적으로 되돌린 뒤에도 `BTN1`(초록) 또는 Jetson 원격 재시작 명령(`'r'`)을 입력해야만 `ECU_RUN`으로 복귀합니다.
 - **Lock-free USB 3채널 브리지**: `USART2_IRQHandler`에서 `SR`/`DR` 레지스터를 직접 읽어 FreeRTOS 큐로 전달하고, 6바이트 슬라이딩 윈도우 파서로 `'W'`/`'A'`/`'B'`/`'S'` 프레임을 복원합니다.
+- **주행 모드(개루프/폐루프) 승인**: Jetson이 `'S'` 채널 `0x04`(`SPEED_MODE_REQ`)로 폐루프를 요청하면, `ECU_RUN`·Jetson 링크 정상·**정지 상태**(`0x200` PWM 0, |RPM| < 5, 악셀 0)일 때만 승인해 `0x050` `flags` bit3(`ECU_FLAG_SPEED_MODE`)으로 알립니다. RUN이 아니거나 모터 차단·링크 끊김 시 즉시 개루프로 되돌립니다.
 - **USB 링크 타임아웃 & CAN 미응답 복구**: 주행 중 Jetson USB 입력이 **500 ms** 이상 끊기면 비상 제동 프레임을 급송하며, CAN 버스 무응답 시 3 ms 대기 후 메일박스를 자동 Abort하여 RTOS 정지를 방지합니다.
 
 ---
@@ -91,7 +92,7 @@
 
 | 태스크명 | 우선순위 | 주기 / 트리거 | 스택 | 주요 역할 |
 |---|---:|---|---:|---|
-| `SafetyInputTask` | **3 (최고)** | 10 ms (`vTaskDelayUntil`) | 256 W | 버튼·비상정지 폴링, ECU 상태 전이, 3색 LED+LD2 갱신, `0x050` 하트비트(20 Hz), USB 500 ms 타임아웃 감시 |
+| `SafetyInputTask` | **3 (최고)** | 10 ms (`vTaskDelayUntil`) | 256 W | 버튼·비상정지 폴링, ECU 상태 전이, 주행 모드 승인(정지 시), 3색 LED+LD2 갱신, `0x050` 하트비트(20 Hz, 상태·모드 변화 시 즉시), USB 500 ms 타임아웃 감시 |
 | `CanTxTask` | **3 (최고)** | Event (`s_canTxQueue`, 100 ms 유휴) | 256 W | 24-슬롯 CAN TX 큐 펌핑, 3 ms 미응답 시 메일박스 Abort, `ECU_OFF` 시 잔여 송신 취소 |
 | `SerialBridgeTask` | **2** | Event (`s_uartRxQueue`) | 256 W | USB `'W'`/`'A'`/`'B'`/`'S'` 6바이트 슬라이딩 윈도우 복원·체크섬 검증 및 상태별 CAN 라우팅 |
 | `TelemetryTask` | **1** | 50 ms (`vTaskDelayUntil`) | 256 W | 바이너리 `'T'` 텔레메트리 6필드(RPM×10 부호 유지, PWM, 조향, 악셀, 브레이크, ECU 상태·플래그) 20 Hz 송신, 400 ms마다 `[INPUT_ECU]` 텍스트 상태 줄 출력 (`UartLog` 뮤텍스로 보호) |
@@ -122,13 +123,14 @@
 
 ### UART2 출력: 바이너리 `'T'` 텔레메트리 (50 ms) + 텍스트 로그 (400 ms)
 
-같은 USART2로 두 스트림이 섞여 나갑니다. 50 ms마다 USB 패킷과 같은 6바이트 형식(SOF `0xAA`, `[4]` = 필드 ID)의 `'T'` 프레임 6개(36 B)를 한 번에 보내고, 400 ms마다 아래 텍스트 줄을 출력합니다. 텍스트에는 `0xAA`가 없으므로 Jetson의 `RxStreamDemux`가 둘을 분리합니다. 필드 정의는 [`Jetson_Controller/README.md`](../Jetson_Controller/README.md) 3절(역방향 텔레메트리 `'T'`)을 참고하세요.
+같은 USART2로 두 스트림이 섞여 나갑니다. 50 ms마다 USB 패킷과 같은 6바이트 형식(SOF `0xAA`, `[4]` = 필드 ID)의 `'T'` 프레임 7개(42 B)를 한 번에 보내고, 400 ms마다 아래 텍스트 줄을 출력합니다. 텍스트에는 `0xAA`가 없으므로 Jetson의 `RxStreamDemux`가 둘을 분리합니다. 필드 정의는 [`Jetson_Controller/README.md`](../Jetson_Controller/README.md) 3절(역방향 텔레메트리 `'T'`)을 참고하세요.
 
 ```text
-[INPUT_ECU] st=RUN en=1 | W=+325 A=640 B=0 | CAN ack=1482 err=0 m_rpm=+214.0 m_pwm=64%
+[INPUT_ECU] st=RUN en=1 mode=PI | W=+325 A=640 B=0 | CAN ack=1482 err=0 m_rpm=+190.0 m_pwm=41%
 ```
 - `st`: 현재 ECU 상태 (`OFF` / `RUN` / `E-STOP` / `WAIT_RESTART` / `FAULT`)
 - `en`: 모터 구동 최종 허용 여부 (`1` = 허용, `0` = 차단)
+- `mode`: 이 ECU가 승인한 주행 모드 (`OPEN` = 개루프, `PI` = 폐루프 속도 제어)
 - `CAN ack / err`: 물리 CAN ACK 완료 수 / 버스 미응답(Abort) 카운트
 - `m_rpm / m_pwm`: `Motor_Controller`로부터 `0x200`으로 역전송된 실시간 엔코더 RPM(부호 유지, 소수 1자리) 및 PWM 듀티. `0x200`이 300 ms 이상 끊기면 줄 끝에 `(no 0x200)`이 붙습니다.
 

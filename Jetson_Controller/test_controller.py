@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import csv
 import os
 import socket
+import tempfile
 import time
 import unittest
 
@@ -17,6 +19,7 @@ from serial_protocol import (
     SYS_CMD_PWR_OFF,
     SYS_CMD_PWR_ON,
     SYS_FLAG_JETSON_ESTOP,
+    SYS_FLAG_SPEED_MODE_REQ,
     SYS_FLAG_WHEEL_CONNECTED,
     RxStreamDemux,
     UsbSerialSplitSender,
@@ -34,6 +37,8 @@ from telemetry import (
     TLM_FLAG_HW_ESTOP,
     TLM_FLAG_MOTOR_ENABLE,
     TLM_FLAG_MOTOR_FB_FRESH,
+    TLM_FLAG_SPEED_MODE,
+    TelemetryCsvLogger,
     TelemetrySnapshot,
     TelemetryUdpPublisher,
     decode_telemetry_frame,
@@ -43,8 +48,13 @@ from telemetry import (
     pack_telemetry_frame,
     rpm_to_kmh,
 )
+from drive_profile import StepProfile
 from wheel_reader import (
+    JS_EVENT_BUTTON,
+    JS_EVENT_INIT,
+    JS_EVENT_STRUCT,
     ControlCommand,
+    WheelInputReader,
     compute_control_command,
     normalize_bipolar_axis,
     normalize_unipolar_pedal,
@@ -114,6 +124,38 @@ class TestJetsonController(unittest.TestCase):
         )
         self.assertEqual((cmd_disc.steer_permille, cmd_disc.throttle_permille, cmd_disc.brake_permille), (0, 0, 1000))
         self.assertFalse(cmd_disc.connected)
+
+    def test_speed_mode_request_flag(self) -> None:
+        cmd = ControlCommand(0, -32767, -32767, 0, 0, 0, connected=True, speed_mode_req=True)
+        self.assertEqual(build_system_flags(cmd), SYS_FLAG_WHEEL_CONNECTED | SYS_FLAG_SPEED_MODE_REQ)
+        # The request survives a wheel disconnect (fail-safe still cuts throttle)
+        disc = compute_control_command(0, 32767, -32767, self.cfg, connected=False,
+                                       speed_mode_req=True)
+        self.assertTrue(disc.speed_mode_req)
+        self.assertEqual((disc.throttle_permille, disc.brake_permille), (0, 1000))
+
+    def test_mode_button_toggles_request_on_press_only(self) -> None:
+        reader = WheelInputReader(self.cfg)
+        r_fd, w_fd = os.pipe()
+        os.set_blocking(r_fd, False)
+        reader.fd, reader._connected = r_fd, True
+        btn = self.cfg.mode_button
+        try:
+            events = [
+                JS_EVENT_STRUCT.pack(0, 0, JS_EVENT_BUTTON | JS_EVENT_INIT, btn),  # startup state
+                JS_EVENT_STRUCT.pack(1, 1, JS_EVENT_BUTTON, btn),                  # press -> ON
+                JS_EVENT_STRUCT.pack(2, 0, JS_EVENT_BUTTON, btn),                  # release
+                JS_EVENT_STRUCT.pack(3, 1, JS_EVENT_BUTTON, btn + 1),              # other button
+            ]
+            os.write(w_fd, b"".join(events))
+            self.assertTrue(reader.poll())
+            self.assertTrue(reader.get_command().speed_mode_req)
+            os.write(w_fd, JS_EVENT_STRUCT.pack(4, 1, JS_EVENT_BUTTON, btn))       # press -> OFF
+            reader.poll()
+            self.assertFalse(reader.speed_mode_req)
+        finally:
+            reader.close()
+            os.close(w_fd)
 
     def test_pack_unpack_channels_and_checksum(self) -> None:
         for val in (-1000, -345, 0, 512, 1000):
@@ -242,6 +284,26 @@ class TestTelemetry(unittest.TestCase):
         sender.last_ecu_line = "[INPUT_ECU] st=RUN en=1"
         self.assertTrue(sender.is_ecu_powered)
 
+    def test_speed_mode_telemetry_fields(self) -> None:
+        sender = UsbSerialSplitSender(dry_run=True)
+        flags = TLM_FLAG_MOTOR_ENABLE | TLM_FLAG_MOTOR_FB_FRESH | TLM_FLAG_SPEED_MODE
+        sender.feed_rx_bytes(pack_telemetry_cycle(1500, 37, 0, 500, 0, ECU_RUN, flags,
+                                                  target_rpm_x10=1500))
+        snap = sender.take_new_telemetry()
+        assert snap is not None
+        self.assertTrue(snap.speed_mode)
+        self.assertAlmostEqual(snap.target_rpm, 150.0)
+        msg = decode_udp(encode_udp(snap, kmh=0.5))
+        assert msg is not None
+        self.assertTrue(msg["speed_mode"])
+        self.assertEqual(msg["target_rpm"], 150.0)
+        # Open loop: flag clear, target 0
+        sender.feed_rx_bytes(pack_telemetry_cycle(0, 0, 0, 0, 0, ECU_RUN, TLM_FLAG_MOTOR_FB_FRESH))
+        snap2 = sender.take_new_telemetry()
+        assert snap2 is not None
+        self.assertFalse(snap2.speed_mode)
+        self.assertEqual(snap2.target_rpm, 0.0)
+
     def test_rpm_to_kmh(self) -> None:
         # 100 rpm on a 100 mm wheel: 0.1*pi m/rev * 100 rev/min * 60 = 1.885 km/h
         self.assertAlmostEqual(rpm_to_kmh(100.0, 100.0), 1.88496, places=4)
@@ -273,12 +335,92 @@ class TestTelemetry(unittest.TestCase):
         assert got is not None
         self.assertAlmostEqual(got["kmh"], 1.88, places=2)
 
+    def test_csv_logger_rows_and_relative_time(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "log.csv")
+            log = TelemetryCsvLogger(path, wheel_diameter_mm=100.0)
+            log.write(TelemetrySnapshot(rpm=0.0, ecu_state=ECU_OFF, mono=50.0))
+            log.write(TelemetrySnapshot(rpm=-100.0, pwm_pct=-40, accel_permille=500,
+                                        ecu_state=ECU_RUN, flags=TLM_FLAG_MOTOR_ENABLE,
+                                        mono=50.05))
+            log.close()
+            log.write(TelemetrySnapshot(mono=51.0))  # after close: ignored, no raise
+            with open(path, newline="") as f:
+                rows = list(csv.DictReader(f))
+        self.assertEqual(log.rows, 2)
+        self.assertEqual(list(rows[0].keys()), list(TelemetryCsvLogger.COLUMNS))
+        self.assertEqual((rows[0]["t_s"], rows[0]["ecu"]), ("0.000", "OFF"))
+        r = rows[1]
+        self.assertEqual((r["t_s"], r["ecu"], r["motor_en"]), ("0.050", "RUN", "1"))
+        self.assertEqual((r["pwm_pct"], r["accel"], r["rpm"]), ("-40", "500", "-100.0"))
+        self.assertAlmostEqual(float(r["kmh"]), -1.885, places=3)
+
     def test_dashboard_config_loaded(self) -> None:
         cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "controller_config.json")
         dash = AppConfig.from_json(cfg_path).dashboard
         self.assertEqual(dash.udp_host, "127.0.0.1")
         self.assertGreater(dash.wheel_diameter_mm, 0.0)
         self.assertEqual(dash.stale_timeout_ms, 500)
+
+
+class TestDriveProfile(unittest.TestCase):
+    def _snap(self, now, speed_mode=False, rpm=0.0, state=ECU_RUN):
+        flags = TLM_FLAG_MOTOR_ENABLE | TLM_FLAG_MOTOR_FB_FRESH | (TLM_FLAG_SPEED_MODE if speed_mode else 0)
+        return TelemetrySnapshot(rpm=rpm, ecu_state=state, flags=flags, mono=now)
+
+    def _driver(self, brake=0, estop=False):
+        return ControlCommand(0, -32767, -32767, 123, 0, brake, connected=True, estop_active=estop)
+
+    def test_runs_open_then_pi_blocks_with_same_steps(self) -> None:
+        prof = StepProfile(repeat=1)
+        cmd, label = prof.step(self._driver(), None, 0.0)          # no telemetry yet
+        self.assertEqual((cmd.throttle_permille, label), (0, "wait-run"))
+        cmd, _ = prof.step(self._driver(), self._snap(1.0), 1.0)    # RUN -> switch to OPEN
+        self.assertFalse(cmd.speed_mode_req)
+        self.assertEqual(cmd.steer_permille, 123)                  # steering stays manual
+        cmd, label = prof.step(self._driver(), self._snap(1.1), 1.1)  # OPEN reported & stopped
+        self.assertEqual(label, "OPEN-settle")
+        cmd, label = prof.step(self._driver(), self._snap(3.2), 3.2)
+        self.assertEqual((label, cmd.throttle_permille, cmd.brake_permille), ("OPEN-accel30", 300, 0))
+        cmd, label = prof.step(self._driver(), self._snap(9.2), 9.2)
+        self.assertEqual((label, cmd.throttle_permille, cmd.brake_permille), ("OPEN-brake30", 0, 300))
+        # Jump to the end of the OPEN block -> PI switch requested, waits for the Motor ECU
+        end_open = 1.1 + 2.0 + 3 * (6.0 + 1.5 + 2.5)
+        cmd, label = prof.step(self._driver(), self._snap(end_open + 0.01), end_open + 0.01)
+        self.assertEqual(label, "PI-switch")
+        self.assertTrue(cmd.speed_mode_req)
+        cmd, label = prof.step(self._driver(), self._snap(end_open + 0.2, speed_mode=True), end_open + 0.2)
+        self.assertEqual(label, "PI-settle")
+        t = end_open + 0.2 + 2.0 + 6.0 + 1.5 + 2.5 + 0.1
+        cmd, label = prof.step(self._driver(), self._snap(t, speed_mode=True), t)
+        self.assertEqual((label, cmd.throttle_permille, cmd.speed_mode_req), ("PI-accel60", 600, True))
+        t_end = end_open + 0.2 + 2.0 + 3 * 10.0 + 0.1
+        cmd, label = prof.step(self._driver(), self._snap(t_end, speed_mode=True), t_end)
+        self.assertTrue(prof.finished)
+        self.assertEqual((prof.phase, cmd.throttle_permille), ("DONE", 0))
+
+    def test_aborts_on_takeover_and_lost_telemetry(self) -> None:
+        for bad, expect in (
+            (lambda p: p.step(self._driver(estop=True), self._snap(5.0), 5.0), "E-Stop"),
+            (lambda p: p.step(self._driver(brake=400), self._snap(5.0), 5.0), "brake pedal"),
+            (lambda p: p.step(self._driver(), self._snap(4.0), 5.0), "telemetry lost"),
+            (lambda p: p.step(self._driver(), self._snap(5.0, state=ECU_ESTOP), 5.0), "left RUN"),
+        ):
+            prof = StepProfile()
+            prof.step(self._driver(), self._snap(1.0), 1.0)
+            prof.step(self._driver(), self._snap(1.1), 1.1)
+            prof.step(self._driver(), self._snap(3.5), 3.5)        # accelerating
+            cmd, _ = bad(prof)
+            self.assertEqual(prof.phase, "ABORTED", expect)
+            self.assertIn(expect, prof.message)
+            self.assertEqual(cmd.throttle_permille, 0)
+
+    def test_mode_switch_timeout_aborts(self) -> None:
+        prof = StepProfile()
+        prof.step(self._driver(), self._snap(1.0), 1.0)
+        prof.step(self._driver(), self._snap(2.0, rpm=50.0), 2.0)  # still rolling
+        prof.step(self._driver(), self._snap(6.5, rpm=50.0), 6.5)
+        self.assertEqual(prof.phase, "ABORTED")
 
 
 if __name__ == "__main__":

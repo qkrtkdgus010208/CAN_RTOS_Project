@@ -9,12 +9,14 @@ Byte 4 is the field ID (not a sequence counter). Each 50 ms cycle sends every fi
 ascending ID order; TLM_FIELD_ECU is last and commits the snapshot.
 
 UDP datagram: one compact JSON object per committed snapshot (see encode_udp()).
+CSV log: one row per committed snapshot (see TelemetryCsvLogger, drive_controller.py --csv).
 Stdlib only: imported by drive_controller.py, fake_telemetry.py and gauge_app.py.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import csv
 import json
 import math
 import socket
@@ -31,13 +33,15 @@ TLM_FIELD_PWM_PCT = 1
 TLM_FIELD_STEER = 2
 TLM_FIELD_ACCEL = 3
 TLM_FIELD_BRAKE = 4
-TLM_FIELD_ECU = 5
-TLM_FIELD_COUNT = 6
+TLM_FIELD_TARGET_RPM_X10 = 5
+TLM_FIELD_ECU = 6
+TLM_FIELD_COUNT = 7
 
 TLM_FLAG_MOTOR_ENABLE = 0x01
 TLM_FLAG_MOTOR_FB_FRESH = 0x02
 TLM_FLAG_HW_ESTOP = 0x04
 TLM_FLAG_JETSON_ESTOP = 0x08
+TLM_FLAG_SPEED_MODE = 0x10
 
 # Mirrors EcuState_t / can_proto_ecu_state_name() in can_proto.h
 ECU_OFF, ECU_RUN, ECU_ESTOP, ECU_WAIT_RESTART, ECU_FAULT = range(5)
@@ -76,13 +80,14 @@ def decode_telemetry_frame(frame: bytes) -> Optional[tuple[int, int]]:
 
 
 def pack_telemetry_cycle(
-    rpm_x10: int, pwm_pct: int, steer: int, accel: int, brake: int, ecu_state: int, flags: int
+    rpm_x10: int, pwm_pct: int, steer: int, accel: int, brake: int, ecu_state: int, flags: int,
+    target_rpm_x10: int = 0,
 ) -> bytes:
     """Full cycle of frames in firmware order (used by tests and fake sources)."""
     ecu_val = (ecu_state & 0xFF) | ((flags & 0xFF) << 8)
     if ecu_val >= 0x8000:
         ecu_val -= 0x10000
-    values = (rpm_x10, pwm_pct, steer, accel, brake, ecu_val)
+    values = (rpm_x10, pwm_pct, steer, accel, brake, target_rpm_x10, ecu_val)
     return b"".join(pack_telemetry_frame(fid, v) for fid, v in enumerate(values))
 
 
@@ -93,6 +98,7 @@ class TelemetrySnapshot:
     steer_permille: int = 0
     accel_permille: int = 0
     brake_permille: int = 0
+    target_rpm: float = 0.0   # Closed-loop target RPM (0 in open loop)
     ecu_state: int = ECU_OFF
     flags: int = 0
     mono: float = 0.0         # time.monotonic() when committed
@@ -116,6 +122,11 @@ class TelemetrySnapshot:
     @property
     def jetson_estop(self) -> bool:
         return bool(self.flags & TLM_FLAG_JETSON_ESTOP)
+
+    @property
+    def speed_mode(self) -> bool:
+        """True if Motor_Controller runs the closed-loop PI speed controller."""
+        return bool(self.flags & TLM_FLAG_SPEED_MODE)
 
 
 class TelemetryAssembler:
@@ -142,6 +153,8 @@ class TelemetryAssembler:
             steer_permille=f.get(TLM_FIELD_STEER, prev.steer_permille),
             accel_permille=f.get(TLM_FIELD_ACCEL, prev.accel_permille),
             brake_permille=f.get(TLM_FIELD_BRAKE, prev.brake_permille),
+            target_rpm=(f[TLM_FIELD_TARGET_RPM_X10] / 10.0
+                        if TLM_FIELD_TARGET_RPM_X10 in f else prev.target_rpm),
             ecu_state=raw & 0xFF,
             flags=raw >> 8,
             mono=time.monotonic() if now_mono is None else now_mono,
@@ -169,6 +182,8 @@ def encode_udp(snap: TelemetrySnapshot, kmh: float, seq: int = 0) -> bytes:
         "steer": snap.steer_permille,
         "accel": snap.accel_permille,
         "brake": snap.brake_permille,
+        "target_rpm": round(snap.target_rpm, 1),
+        "speed_mode": snap.speed_mode,
         "ecu_state": snap.ecu_state,
         "ecu": snap.ecu_name,
         "motor_en": snap.motor_enable,
@@ -196,6 +211,8 @@ def decode_udp(data: bytes) -> Optional[Dict[str, Any]]:
             "steer": int(msg.get("steer", 0)),
             "accel": int(msg.get("accel", 0)),
             "brake": int(msg.get("brake", 0)),
+            "target_rpm": float(msg.get("target_rpm", 0.0)),
+            "speed_mode": bool(msg.get("speed_mode", False)),
             "ecu_state": int(msg.get("ecu_state", ECU_OFF)),
             "ecu": str(msg.get("ecu", "UNK")),
             "motor_en": bool(msg.get("motor_en", False)),
@@ -235,3 +252,59 @@ class TelemetryUdpPublisher:
 
     def close(self) -> None:
         self._sock.close()
+
+
+class TelemetryCsvLogger:
+    """Appends one CSV row per committed snapshot; never raises into the control loop.
+
+    t_s is seconds since the first logged snapshot (from snapshot monotonic time), so
+    rows stay evenly spaced at the 20 Hz telemetry rate regardless of wall-clock jumps.
+    """
+
+    COLUMNS = (
+        "t_s", "ecu", "motor_en", "motor_fresh", "hw_estop", "jetson_estop",
+        "speed_mode", "steer", "accel", "brake", "pwm_pct", "target_rpm", "rpm", "kmh",
+        "profile",
+    )
+    FLUSH_EVERY = 20  # rows (~1 s at 20 Hz): bounded data loss if the process is killed
+
+    def __init__(self, path: str, wheel_diameter_mm: float = 65.0,
+                 final_drive_ratio: float = 1.0) -> None:
+        self.path = path
+        self.wheel_diameter_mm = wheel_diameter_mm
+        self.final_drive_ratio = final_drive_ratio
+        self.rows = 0
+        self.errors = 0
+        self._t0: Optional[float] = None
+        self._file = open(path, "w", newline="", encoding="ascii")
+        self._writer = csv.writer(self._file)
+        self._writer.writerow(self.COLUMNS)
+        self._file.flush()
+
+    def write(self, snap: TelemetrySnapshot, label: str = "") -> None:
+        if self._file.closed:
+            return
+        if self._t0 is None:
+            self._t0 = snap.mono
+        kmh = rpm_to_kmh(snap.rpm, self.wheel_diameter_mm, self.final_drive_ratio)
+        try:
+            self._writer.writerow((
+                f"{snap.mono - self._t0:.3f}", snap.ecu_name,
+                int(snap.motor_enable), int(snap.motor_fb_fresh),
+                int(snap.hw_estop), int(snap.jetson_estop), int(snap.speed_mode),
+                snap.steer_permille, snap.accel_permille, snap.brake_permille,
+                snap.pwm_pct, f"{snap.target_rpm:.1f}", f"{snap.rpm:.1f}", f"{kmh:.3f}",
+                label,
+            ))
+            self.rows += 1
+            if self.rows % self.FLUSH_EVERY == 0:
+                self._file.flush()
+        except (OSError, ValueError):
+            self.errors += 1
+
+    def close(self) -> None:
+        if not self._file.closed:
+            try:
+                self._file.close()
+            except OSError:
+                self.errors += 1

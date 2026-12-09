@@ -48,6 +48,7 @@ RX_TEXT_MAX_LEN = 512
 
 SYS_FLAG_WHEEL_CONNECTED = 0x01
 SYS_FLAG_JETSON_ESTOP = 0x02
+SYS_FLAG_SPEED_MODE_REQ = 0x04  # level: request closed-loop speed mode (granted at standstill)
 SYS_CMD_PWR_ON = 0x10
 SYS_CMD_PWR_OFF = 0x20
 SYS_CMD_RESTART = 0x40
@@ -83,6 +84,8 @@ def build_system_flags(cmd: ControlCommand, cmd_bits: int = 0) -> int:
         flags |= SYS_FLAG_WHEEL_CONNECTED
     if cmd.estop_active:
         flags |= SYS_FLAG_JETSON_ESTOP
+    if cmd.speed_mode_req:
+        flags |= SYS_FLAG_SPEED_MODE_REQ
     return flags
 
 

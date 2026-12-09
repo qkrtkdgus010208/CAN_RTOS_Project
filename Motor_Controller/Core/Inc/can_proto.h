@@ -29,6 +29,7 @@ extern "C" {
 
 #define SERIAL_SYS_WHEEL_CONNECTED  0x01U
 #define SERIAL_SYS_JETSON_ESTOP     0x02U
+#define SERIAL_SYS_SPEED_MODE_REQ   0x04U  /* level: driver requests closed-loop speed mode */
 #define SERIAL_SYS_CMD_PWR_ON       0x10U
 #define SERIAL_SYS_CMD_PWR_OFF      0x20U
 #define SERIAL_SYS_CMD_RESTART      0x40U
@@ -49,13 +50,15 @@ extern "C" {
 #define TLM_FIELD_STEER             2U  /* int16: applied steering permille */
 #define TLM_FIELD_ACCEL             3U  /* int16: applied accel permille (after gating) */
 #define TLM_FIELD_BRAKE             4U  /* int16: applied brake permille (after gating) */
-#define TLM_FIELD_ECU               5U  /* lo = EcuState_t, hi = TLM_FLAG_* */
-#define TLM_FIELD_COUNT             6U
+#define TLM_FIELD_TARGET_RPM_X10    5U  /* int16: closed-loop target RPM * 10 (0 in open loop) */
+#define TLM_FIELD_ECU               6U  /* lo = EcuState_t, hi = TLM_FLAG_* (always last) */
+#define TLM_FIELD_COUNT             7U
 
 #define TLM_FLAG_MOTOR_ENABLE       0x01U
 #define TLM_FLAG_MOTOR_FB_FRESH     0x02U
 #define TLM_FLAG_HW_ESTOP           0x04U
 #define TLM_FLAG_JETSON_ESTOP       0x08U
+#define TLM_FLAG_SPEED_MODE         0x10U  /* Motor_Controller reports closed-loop mode active */
 
 /* ============================================================================
  * 2. CAN Bus Protocol (Input_Controller <-> Motor_Controller, 500 kbps, PA11/PA12)
@@ -65,14 +68,16 @@ extern "C" {
 #define CAN_ID_WHEEL_STEER          0x101U  /* DLC=4: Wheel Steering (-1000..+1000) */
 #define CAN_ID_PEDAL_ACCEL          0x102U  /* DLC=4: Accel Pedal    (0..1000) */
 #define CAN_ID_PEDAL_BRAKE          0x103U  /* DLC=4: Brake Pedal    (0..1000) */
-#define CAN_ID_MOTOR_FEEDBACK       0x200U  /* DLC=6: Motor -> Input Feedback */
+#define CAN_ID_MOTOR_FEEDBACK       0x200U  /* DLC=8: Motor -> Input Feedback */
 
 #define ECU_FLAG_JETSON_LINK_OK     0x01U
 #define ECU_FLAG_HW_ESTOP_ACTIVE    0x02U
 #define ECU_FLAG_JETSON_ESTOP       0x04U
+#define ECU_FLAG_SPEED_MODE         0x08U  /* Closed-loop speed mode granted (switch only at standstill) */
 
 #define CAN_CTRL_FLAG_MOTOR_ENABLE  0x01U
 #define CAN_BRAKE_FLAG_EMERGENCY    0x01U
+#define MOTOR_FB_FLAG_SPEED_MODE    0x01U  /* 0x200 flags: closed-loop speed control active */
 
 typedef enum
 {
@@ -119,7 +124,9 @@ typedef struct __attribute__((packed))
   int8_t   pwm_pct;         /* Applied motor PWM duty % */
   int8_t   steer_pct;       /* Current steering -100..+100% */
   uint16_t servo_us;        /* Current servo pulse width in us */
-} CanMotorFeedbackPayload_t; /* 6 bytes */
+  uint8_t  flags;           /* MOTOR_FB_FLAG_* bitmask */
+  uint8_t  target_rpm_div2; /* Closed-loop target RPM / 2 (0..510), 0 in open loop */
+} CanMotorFeedbackPayload_t; /* 8 bytes */
 
 typedef struct
 {

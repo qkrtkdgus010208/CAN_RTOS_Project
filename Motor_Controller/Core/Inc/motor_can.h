@@ -20,7 +20,8 @@ void MotorCan_Init(void);
 bool MotorCan_TryStart(void);
 bool MotorCan_IsStarted(void);
 bool MotorCan_Receive(CanMsg_t *out, TickType_t wait_ticks);
-void MotorCan_SendFeedback(int32_t rpm_x10, int out_pct, int16_t steer_permille, int pulse_us);
+void MotorCan_SendFeedback(int32_t rpm_x10, int out_pct, int16_t steer_permille, int pulse_us,
+                           bool speed_mode, int32_t target_rpm_x10);
 
 #ifdef __cplusplus
 }

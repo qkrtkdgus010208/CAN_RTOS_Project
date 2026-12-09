@@ -59,13 +59,14 @@
 |---|---:|---|---|
 | bit 0 | `0x01` | `SYS_FLAG_WHEEL_CONNECTED` | PXN V9 Gen2 USB 정상 연결 상태 |
 | bit 1 | `0x02` | `SYS_FLAG_JETSON_ESTOP` | Jetson 소프트웨어 비상정지 활성 (`SPACE` 토글) |
+| bit 2 | `0x04` | `SYS_FLAG_SPEED_MODE_REQ` | 폐루프(PI) 속도 모드 요청 (핸들 MODE 버튼 / `m` 토글). 레벨 신호이며 ECU가 **정지 상태에서만** 전환 |
 | bit 4 | `0x10` | `SYS_CMD_PWR_ON` | 원격 시동 ON 요청 (`p` 키) |
 | bit 5 | `0x20` | `SYS_CMD_PWR_OFF` | 원격 시동 OFF 요청 (`p` 키) |
 | bit 6 | `0x40` | `SYS_CMD_RESTART` | 비상정지 해제 후 원격 재시작 요청 (`r` 키) |
 
 ### 역방향 텔레메트리 `'T'` (`Input_Controller → Jetson`)
 
-같은 6바이트 형식을 쓰며, `[4]` 바이트는 seq 대신 **필드 ID**입니다. 50 ms마다 필드 0~5를 한 번에 보내고(36 B, 텍스트 줄 사이에 끼지 않게 UART 뮤텍스로 보호), 마지막 `ECU` 필드가 스냅샷을 확정합니다. 텍스트 로그(`[INPUT_ECU] ...`)는 400 ms마다 그대로 출력되며, 텍스트에는 `0xAA`가 없으므로 `RxStreamDemux`가 두 스트림을 분리합니다.
+같은 6바이트 형식을 쓰며, `[4]` 바이트는 seq 대신 **필드 ID**입니다. 50 ms마다 필드 0~6을 한 번에 보내고(42 B, 텍스트 줄 사이에 끼지 않게 UART 뮤텍스로 보호), 마지막 `ECU` 필드가 스냅샷을 확정합니다. 텍스트 로그(`[INPUT_ECU] ...`)는 400 ms마다 그대로 출력되며, 텍스트에는 `0xAA`가 없으므로 `RxStreamDemux`가 두 스트림을 분리합니다.
 
 | ID | 필드 | 값 |
 |---|---|---|
@@ -74,7 +75,8 @@
 | 2 | `STEER` | 실제 CAN으로 전달된 조향 permille |
 | 3 | `ACCEL` | 게이팅 후 악셀 permille |
 | 4 | `BRAKE` | 게이팅 후 브레이크 permille |
-| 5 | `ECU` | 하위 바이트 = `EcuState_t`, 상위 바이트 = 플래그 (`0x01` 모터 허용, `0x02` `0x200` 수신 정상(300 ms 이내), `0x04` HW E-Stop, `0x08` Jetson E-Stop) |
+| 5 | `TARGET_RPM_X10` | 폐루프 목표 RPM ×10 (개루프·정지 시 0, `0x200`의 2 RPM 단위) |
+| 6 | `ECU` | 하위 바이트 = `EcuState_t`, 상위 바이트 = 플래그 (`0x01` 모터 허용, `0x02` `0x200` 수신 정상(300 ms 이내), `0x04` HW E-Stop, `0x08` Jetson E-Stop, `0x10` Motor ECU가 실제 폐루프 동작 중) |
 
 `0x200`이 300 ms 이상 끊기면 RPM/PWM은 0으로 보내고 `0x02` 플래그를 내립니다(계기판에 `MOTOR LINK LOST` 표시).
 
@@ -95,6 +97,7 @@
 | `p` / `P` | `Input_Controller` 시동 **ON / OFF 토글** (최신 텔레메트리 상태 기반 자동 판별) |
 | `r` / `R` | 물리 E-Stop 해제 후 **ECU 재시작** (보드 `BTN1` 초록 버튼과 동일) |
 | `SPACE` | **Jetson E-Stop 토글** (활성 시 `Accel = 0`, `Brake = 1000‰`, `SYS_FLAG_JETSON_ESTOP` 송신) |
+| `m` / `M` (또는 핸들 **MODE** 버튼, `input.mode_button` = `12`) | **주행 모드 요청 토글** (개루프 ↔ 폐루프 PI). 대시보드 `Drive` 줄에 요청/실제 모드 표시, 정지·악셀 해제 상태에서 전환 |
 | `b` / `B` | 현재 핸들 위치를 **조향 0% 중앙점으로 즉시 보정** |
 | `q` / `Q` | 안전 정지 버스트 3회 전송 후 깔끔하게 종료 |
 
@@ -109,7 +112,8 @@
 | `wheel_reader.py` | Linux `joydev` 배치 읽기(32 이벤트 단위), 데드존·정규화, BOS/E-Stop/연결끊김 페일세이프, VID/PID 자동 탐색 |
 | `serial_protocol.py` | 6바이트 분리 패킷 직렬화/역직렬화/체크섬, POSIX `termios` UART 드라이버, ST-LINK 시리얼 포트 자동 탐색, 텍스트/`'T'` 수신 스트림 분리(`RxStreamDemux`) |
 | `dashboard.py` | 25 Hz TUI 대시보드 렌더링 및 `tty.setcbreak` 기반 논블로킹 키보드 가드(`TerminalKeyGuard`) |
-| `telemetry.py` | 바이너리 `'T'` 텔레메트리 디코딩·스냅샷 조립, RPM→km/h 환산, 계기판 UDP(JSON) 인코딩/송신 (stdlib) |
+| `telemetry.py` | 바이너리 `'T'` 텔레메트리 디코딩·스냅샷 조립, RPM→km/h 환산, 계기판 UDP(JSON) 인코딩/송신, CSV 주행 로그(`TelemetryCsvLogger`) (stdlib) |
+| `plot_log.py` | `--csv` 주행 로그 그래프화 (`matplotlib`): 페달·PWM 듀티·엔코더 RPM 시간축 정렬, 비-`RUN` 구간 음영 |
 | `gauge_app.py`, `qml/` | 자동차 계기판 GUI (`PySide6` + QML): 속도계, 페달 바, 조향, ECU 상태, NO SIGNAL |
 | `fake_telemetry.py` | 하드웨어 없이 계기판을 시험하는 가짜 텔레메트리 UDP 송신기 |
 | `controller_config.json` | 휠/페달 축 매핑, 반전 여부, 데드존, BOS 임계값, ST-LINK 시리얼·보드레이트·Keepalive 주기, 계기판(`dashboard`) 설정 |
@@ -123,6 +127,7 @@
     "vendor_id": "36e6",
     "product_id": "4001",
     "steering_axis": 0, "throttle_axis": 2, "brake_axis": 5,
+    "mode_button": 12,
     "steering_deadzone_pct": 2.0,
     "pedal_bottom_deadzone_pct": 2.0,
     "pedal_top_deadzone_pct": 1.0
@@ -141,7 +146,7 @@
   "dashboard": {
     "udp_host": "127.0.0.1", "udp_port": 47800,
     "wheel_diameter_mm": 65.0, "final_drive_ratio": 1.0,
-    "max_rpm": 300.0, "max_kmh": 5.0,
+    "max_rpm": 400.0, "max_kmh": 5.0,
     "stale_timeout_ms": 500
   }
 }
@@ -167,6 +172,21 @@ python3 drive_controller.py
 | `--stream` | 대시보드 대신 송수신 16진수 패킷 및 `[INPUT_ECU]` 수신 로그를 스트림 출력 |
 | `--duration <SEC>` | 지정 시간(초) 동안 실행 후 자동 안전 종료 (`0` = 무제한) |
 | `--no-udp` | 계기판(`gauge_app.py`)으로의 텔레메트리 UDP 전달 끄기 (기본: 켜짐) |
+| `--profile step` | **자동 계단 입력 시험**: 악셀·브레이크를 정해진 순서로 자동 입력(조향은 수동). `OPEN` → `PI` 블록마다 `30 % / 60 % / 100 %`를 6 s씩, 사이에 브레이크 30 % 1.5 s + 정지 2.5 s. `--csv` 자동 적용, 완료 후 자동 종료 |
+| `--profile-repeat N` | `OPEN`+`PI` 블록 쌍을 N회 번갈아 반복 (기본 1, 1회 약 70 s) |
+| `--csv [PATH]` | 수신한 텔레메트리 스냅샷(20 Hz)을 CSV로 기록. 경로 생략 시 `logs/drive_YYYYmmdd_HHMMSS.csv` (`logs/`는 git 제외) |
+
+### 주행 로그(CSV) 기록 및 그래프
+
+```bash
+python3 drive_controller.py --csv                        # logs/drive_20261209_140000.csv 자동 생성
+python3 plot_log.py logs/drive_20261209_140000.csv       # 같은 이름의 .png 저장 (pedal / PWM / RPM 3단)
+python3 plot_log.py logs/drive_20261209_140000.csv --t0 5 --t1 15 --show   # 5~15초 확대, 창으로 보기
+```
+
+**개루프 vs 폐루프 비교 시험 (통제 조건)**: 바퀴를 띄우고 전압을 고정한 뒤 `python3 drive_controller.py --profile step --profile-repeat 2` → `p`로 시동. 시동이 RUN이 되면 자동으로 시작하며, 모드 전환은 정지 상태에서 Motor ECU가 실제로 전환된 것을 확인한 뒤 진행합니다. `SPACE`(Jetson E-Stop), 실제 브레이크 페달(≥ 10 %), 휠 분리, ECU가 RUN을 벗어나거나 텔레메트리가 0.5 s 이상 끊기면 **즉시 중단**하고 운전자에게 제어를 돌려준 뒤 안전 정지합니다.
+
+CSV 열: `t_s`(첫 행 기준 초), `ecu`, `motor_en`, `motor_fresh`, `hw_estop`, `jetson_estop`, `speed_mode`(1 = 폐루프), `steer`/`accel`/`brake`(‰), `pwm_pct`(부호 = 방향), `target_rpm`(폐루프 목표), `rpm`(엔코더 부호 그대로), `kmh`, `profile`(시험 구간 이름, 예: `PI-accel60`). 그래프에서 폐루프 구간은 PWM 축에 파란 띠, 목표 RPM은 RPM 축에 검은 점선으로 표시됩니다. 약 1초(20행)마다 디스크에 flush하며, 쓰기 오류가 나도 제어 루프는 멈추지 않습니다. `plot_log.py`만 `matplotlib`이 필요합니다.
 
 ### 계기판 (`gauge_app.py`)
 
@@ -199,7 +219,7 @@ DISPLAY=:0 python3 gauge_app.py --fullscreen
   또는 모니터 앞 터미널에서 한 번: `xhost +SI:localuser:$USER`
 - SSH를 끊어도 유지하려면: `nohup env DISPLAY=:0 python3 gauge_app.py --fullscreen >/tmp/gauge.log 2>&1 &`
 
-**화면 구성**: 가운데 원형 속도계(km/h, 후진 시 주황 `R` + 음수 RPM), 왼쪽 브레이크(빨강)/악셀(초록) 바, 오른쪽 조향 핸들 아이콘·각도와 모터 PWM, 위쪽 ECU 상태 배지(`RUN` 초록, `E-STOP` 빨강 점멸, `WAIT_RESTART` 노랑, `FAULT` 주황, `OFF` 회색)와 `MOTOR EN`/`HW E-STOP`/`JETSON E-STOP` 경고등. 텔레메트리가 **500 ms 이상 끊기면 화면이 어두워지고 `NO SIGNAL`** 이 표시됩니다.
+**화면 구성**: 가운데 원형 속도계(km/h, 후진 시 주황 `R` + 음수 RPM), 왼쪽 브레이크(빨강)/악셀(초록) 바, 오른쪽 조향 핸들 아이콘·각도와 모터 PWM, 위쪽 ECU 상태 배지(`RUN` 초록, `E-STOP` 빨강 점멸, `WAIT_RESTART` 노랑, `FAULT` 주황, `OFF` 회색)와 `MOTOR EN`/`HW E-STOP`/`JETSON E-STOP` 경고등, 주행 모드 표시등(`OPEN LOOP` 회색 / `PI SPEED` 파랑, 폐루프일 때 속도계 아래에 `tgt` 목표 RPM). 텔레메트리가 **500 ms 이상 끊기면 화면이 어두워지고 `NO SIGNAL`** 이 표시됩니다.
 
 ### 하드웨어 없이 계기판 시험
 ```bash
@@ -216,7 +236,7 @@ python3 fake_telemetry.py --scenario dropout  # 2초 송신 / 1초 끊김 반복
 | `udp_host` / `udp_port` | `127.0.0.1` / `47800` | 텔레메트리 UDP 주소 (송신·수신 공통) |
 | `wheel_diameter_mm` | `65.0` | **바퀴 지름 (실측값으로 수정)** — km/h 환산에 사용 |
 | `final_drive_ratio` | `1.0` | 엔코더 출력축 → 바퀴 사이 추가 감속비 (모터 내장 9.6:1은 펌웨어에서 이미 반영) |
-| `max_rpm` / `max_kmh` | `300` / `5.0` | 속도계 눈금 최대값 (`--units rpm` / 기본 km/h) |
+| `max_rpm` / `max_kmh` | `400` / `5.0` | 속도계 눈금 최대값 (`--units rpm` / 기본 km/h) |
 | `stale_timeout_ms` | `500` | 이 시간 이상 수신이 없으면 `NO SIGNAL` |
 
 `km/h = RPM / final_drive_ratio × π × wheel_diameter_mm / 1,000,000 × 60`

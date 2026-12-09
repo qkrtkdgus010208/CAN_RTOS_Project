@@ -23,6 +23,7 @@ BO_ 80 ECU_STATUS: 4 INPUT_ECU
  SG_ JetsonLinkOk : 16|1@1+ (1,0) [0|1] "" MOTOR_ECU
  SG_ HwEstopActive : 17|1@1+ (1,0) [0|1] "" MOTOR_ECU
  SG_ JetsonEstop : 18|1@1+ (1,0) [0|1] "" MOTOR_ECU
+ SG_ SpeedMode : 19|1@1+ (1,0) [0|1] "" MOTOR_ECU
  SG_ AliveCnt : 24|8@1+ (1,0) [0|255] "" MOTOR_ECU
 
 BO_ 257 WHEEL_STEER: 4 INPUT_ECU
@@ -40,11 +41,13 @@ BO_ 259 PEDAL_BRAKE: 4 INPUT_ECU
  SG_ Emergency : 16|1@1+ (1,0) [0|1] "" MOTOR_ECU
  SG_ Seq : 24|8@1+ (1,0) [0|255] "" MOTOR_ECU
 
-BO_ 512 MOTOR_FEEDBACK: 6 MOTOR_ECU
+BO_ 512 MOTOR_FEEDBACK: 8 MOTOR_ECU
  SG_ Rpm : 0|16@1- (0.1,0) [-3276.8|3276.7] "rpm" INPUT_ECU
  SG_ PwmPct : 16|8@1- (1,0) [-100|100] "%" INPUT_ECU
  SG_ SteerPct : 24|8@1- (1,0) [-100|100] "%" INPUT_ECU
  SG_ ServoUs : 32|16@1+ (1,0) [0|65535] "us" INPUT_ECU
+ SG_ SpeedModeActive : 48|1@1+ (1,0) [0|1] "" INPUT_ECU
+ SG_ TargetRpm : 56|8@1+ (2,0) [0|510] "rpm" INPUT_ECU
 
 
 CM_ "CAN_RTOS drive-by-wire bus (500 kbps). Source of truth: Core/Inc/can_proto.h (identical in Input_Controller and Motor_Controller). All payloads are packed little-endian structs.";
@@ -56,6 +59,7 @@ CM_ SG_ 80 MotorEnable "1 = RUN and safe, 0 = cut motor immediately.";
 CM_ SG_ 80 JetsonLinkOk "ECU_FLAG_JETSON_LINK_OK (flags bit0): USB link alive (500 ms) and Jetson reports the wheel connected.";
 CM_ SG_ 80 HwEstopActive "ECU_FLAG_HW_ESTOP_ACTIVE (flags bit1): physical E-Stop pressed or NC/NO wiring fault.";
 CM_ SG_ 80 JetsonEstop "ECU_FLAG_JETSON_ESTOP (flags bit2): Jetson software E-Stop.";
+CM_ SG_ 80 SpeedMode "ECU_FLAG_SPEED_MODE (flags bit3): closed-loop PI speed mode granted. Granted only at standstill in RUN; cleared on any non-drivable state.";
 CM_ SG_ 80 AliveCnt "Rolling counter 0..255.";
 CM_ BO_ 257 "CanWheelPayload_t. Event-driven from USB 'W' packets; forwarded in any ignition-ON state.";
 CM_ SG_ 257 SteerPct "steer_permille: -1000 (left) .. +1000 (right).";
@@ -71,6 +75,8 @@ CM_ SG_ 512 Rpm "rpm_x10: gearbox output-shaft RPM from TIM2 quadrature encoder 
 CM_ SG_ 512 PwmPct "Applied L298N PWM duty, signed.";
 CM_ SG_ 512 SteerPct "Current steering -100..+100 %.";
 CM_ SG_ 512 ServoUs "Current servo pulse width (center 1850 us).";
+CM_ SG_ 512 SpeedModeActive "MOTOR_FB_FLAG_SPEED_MODE (flags bit0): Motor_Controller is running the closed-loop PI speed controller.";
+CM_ SG_ 512 TargetRpm "target_rpm_div2: closed-loop target RPM / 2 (0 in open loop or when no drive is requested).";
 
 BA_DEF_ BO_ "GenMsgCycleTime" INT 0 10000;
 BA_DEF_ BO_ "GenMsgSendType" ENUM "Cyclic","Event","CyclicAndEvent";

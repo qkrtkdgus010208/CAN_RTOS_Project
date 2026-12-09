@@ -6,6 +6,7 @@
     "steering_axis": 0,
     "throttle_axis": 2,
     "brake_axis": 5,
+    "mode_button": 12,
     "invert_steering": false,
     "invert_throttle": false,
     "invert_brake": false,
@@ -29,7 +30,7 @@
     "udp_port": 47800,
     "wheel_diameter_mm": 65.0,
     "final_drive_ratio": 1.0,
-    "max_rpm": 300.0,
+    "max_rpm": 400.0,
     "max_kmh": 5.0,
     "stale_timeout_ms": 500
   }

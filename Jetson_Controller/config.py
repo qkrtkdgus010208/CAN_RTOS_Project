@@ -18,6 +18,7 @@ class InputConfig:
     steering_axis: int = 0
     throttle_axis: int = 2
     brake_axis: int = 5
+    mode_button: int = 12   # Wheel button toggling open-loop / closed-loop speed mode (-1 = none)
     invert_steering: bool = False
     invert_throttle: bool = False
     invert_brake: bool = False
@@ -38,6 +39,7 @@ class InputConfig:
             steering_axis=int(inp.get("steering_axis", 0)),
             throttle_axis=int(inp.get("throttle_axis", 2)),
             brake_axis=int(inp.get("brake_axis", 5)),
+            mode_button=int(inp.get("mode_button", 12)),
             invert_steering=bool(inp.get("invert_steering", False)),
             invert_throttle=bool(inp.get("invert_throttle", False)),
             invert_brake=bool(inp.get("invert_brake", False)),

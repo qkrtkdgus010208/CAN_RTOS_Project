@@ -24,7 +24,8 @@ from serial_protocol import (
     UsbSerialSplitSender,
     format_hex_packet,
 )
-from telemetry import TelemetryUdpPublisher
+from drive_profile import StepProfile
+from telemetry import TelemetryCsvLogger, TelemetryUdpPublisher
 from wheel_reader import ControlCommand, WheelInputReader
 
 
@@ -76,7 +77,49 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Do not forward STM32 telemetry to the gauge (gauge_app.py) over UDP",
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "--csv",
+        nargs="?",
+        const="auto",
+        default=None,
+        metavar="PATH",
+        help="Log every STM32 telemetry snapshot (20 Hz) to CSV "
+        "(no PATH: logs/drive_YYYYmmdd_HHMMSS.csv; plot with plot_log.py)",
+    )
+    parser.add_argument(
+        "--profile",
+        choices=("step",),
+        default=None,
+        help="Scripted pedal test: OPEN then PI blocks of accel 30/60/100%% steps "
+        "(implies --csv; steering stays manual; SPACE / brake pedal aborts)",
+    )
+    parser.add_argument(
+        "--profile-repeat",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Repeat the OPEN+PI block pair N times, alternating (default 1)",
+    )
+    args = parser.parse_args()
+    if args.profile and args.csv is None:
+        args.csv = "auto"
+    return args
+
+
+def _resolve_csv_path(arg: str) -> str:
+    if arg != "auto":
+        return arg
+    log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+    os.makedirs(log_dir, exist_ok=True)
+    return os.path.join(log_dir, time.strftime("drive_%Y%m%d_%H%M%S.csv"))
+
+
+def _apply_profile(profile, reader, sender, now):
+    """Returns the command to send (profile override, or the driver's own)."""
+    cmd = reader.get_command()
+    if profile is None or profile.finished:
+        return cmd, ""
+    return profile.step(cmd, sender.latest_telemetry, now)
 
 
 def _format_stream_line(
@@ -120,6 +163,12 @@ def _handle_key_input(
     if ch in ("r", "R"):
         sender.send_ecu_restart(reader.get_command(), time.monotonic())
         return True, "Sent ECU Restart command."
+    if ch in ("m", "M"):
+        on = reader.toggle_speed_mode()
+        return True, (
+            "Speed mode PI (closed loop) requested - switches at standstill."
+            if on else "Open-loop mode requested - switches at standstill."
+        )
     return True, ""
 
 
@@ -134,6 +183,20 @@ def main() -> None:
     port = args.port or cfg.serial.port
     stlink_serial = "" if args.port else cfg.serial.stlink_serial
     baud = args.baud if args.baud is not None else cfg.serial.baudrate
+
+    # Open the CSV log before touching any hardware so a bad path fails cleanly.
+    csv_logger = None
+    if args.csv is not None:
+        csv_path = _resolve_csv_path(args.csv)
+        try:
+            csv_logger = TelemetryCsvLogger(
+                csv_path,
+                wheel_diameter_mm=cfg.dashboard.wheel_diameter_mm,
+                final_drive_ratio=cfg.dashboard.final_drive_ratio,
+            )
+        except OSError as exc:
+            print(f"[ERROR] Cannot open CSV log {csv_path}: {exc}", file=sys.stderr)
+            sys.exit(1)
 
     reader = WheelInputReader(cfg.input)
     try:
@@ -175,6 +238,16 @@ def main() -> None:
             final_drive_ratio=dash.final_drive_ratio,
         )
 
+    if csv_logger is not None:
+        link_banner += f" | CSV -> {csv_logger.path}"
+
+    profile = StepProfile(args.profile_repeat) if args.profile else None
+    profile_label = ""
+    if profile is not None:
+        user_notice_init = (f"{profile.message} (~{profile.total_seconds:.0f}s, wheels lifted!)")
+    else:
+        user_notice_init = ""
+
     selector = selectors.DefaultSelector()
     selector.register(reader, selectors.EVENT_READ, data="wheel")
     if not sender.dry_run and sender.fileno() >= 0:
@@ -189,9 +262,10 @@ def main() -> None:
     start_mono = time.monotonic()
     next_ui_mono = start_mono
     ui_period = 1.0 / 25.0
-    user_notice = ""
+    user_notice = user_notice_init
 
-    sender.send_split_channels(reader.get_command(), start_mono, force_all=True)
+    first_cmd, profile_label = _apply_profile(profile, reader, sender, start_mono)
+    sender.send_split_channels(first_cmd, start_mono, force_all=True)
 
     try:
         with TerminalKeyGuard():
@@ -217,8 +291,11 @@ def main() -> None:
                         if line and args.stream:
                             print(f"  <- {line}", flush=True)
                         snap = sender.take_new_telemetry()
-                        if snap is not None and publisher is not None:
-                            publisher.send(snap)
+                        if snap is not None:
+                            if publisher is not None:
+                                publisher.send(snap)
+                            if csv_logger is not None:
+                                csv_logger.write(snap, profile_label)
                     elif key.data == "stdin":
                         keep_running, notice = _handle_key_input(
                             sys.stdin.read(1), reader, sender
@@ -230,7 +307,12 @@ def main() -> None:
                             break
 
                 now = time.monotonic()
-                cmd = reader.get_command()
+                cmd, profile_label = _apply_profile(profile, reader, sender, now)
+                if profile is not None:
+                    user_notice = profile.message
+                    if profile.finished:
+                        sender.send_split_channels(cmd, now, force_all=True)
+                        break
                 sent_w, sent_a, sent_b = sender.send_split_channels(cmd, now)
 
                 if args.stream and (sent_w or sent_a or sent_b):
@@ -258,6 +340,12 @@ def main() -> None:
             publisher.close()
         reader.close()
         print("\n[STOPPED] Safe stop channel packets sent and controller closed cleanly.")
+        if profile is not None:
+            print(f"[PROFILE] {profile.message}")
+        if csv_logger is not None:
+            csv_logger.close()
+            print(f"[CSV] {csv_logger.rows} rows -> {csv_logger.path}"
+                  + (f" ({csv_logger.errors} write errors)" if csv_logger.errors else ""))
 
 
 if __name__ == "__main__":

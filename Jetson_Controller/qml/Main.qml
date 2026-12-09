@@ -61,6 +61,7 @@ Window {
             Lamp { text: "MOTOR EN"; on: gauge.motorEnable; onColor: "#43a047" }
             Lamp { text: "HW E-STOP"; on: gauge.hwEstop; onColor: "#e53935" }
             Lamp { text: "JETSON E-STOP"; on: gauge.jetsonEstop; onColor: "#e53935" }
+            Lamp { text: gauge.speedMode ? "PI SPEED" : "OPEN LOOP"; on: gauge.speedMode; onColor: "#1e88e5" }
         }
 
         // ---- Left: pedals ----
@@ -91,9 +92,10 @@ Window {
             value: win.rpmMode ? gauge.rpm : gauge.kmh
             maxValue: win.rpmMode ? gauge.maxRpm : gauge.maxKmh
             unit: win.rpmMode ? "RPM" : "km/h"
-            subText: win.rpmMode
-                     ? (gauge.kmh < 0 ? "-" : "") + Math.abs(gauge.kmh).toFixed(2) + " km/h"
-                     : (gauge.rpm < 0 ? "-" : "") + Math.abs(gauge.rpm).toFixed(1) + " RPM"
+            subText: (win.rpmMode
+                      ? (gauge.kmh < 0 ? "-" : "") + Math.abs(gauge.kmh).toFixed(2) + " km/h"
+                      : (gauge.rpm < 0 ? "-" : "") + Math.abs(gauge.rpm).toFixed(1) + " RPM")
+                     + (gauge.speedMode ? "  · tgt " + gauge.targetRpm.toFixed(0) : "")
         }
 
         // ---- Right: steering + PWM ----

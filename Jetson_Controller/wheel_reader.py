@@ -29,6 +29,7 @@ JSIOCGAXES = 0x80016A11
 JSIOCGBUTTONS = 0x80016A12
 JSIOCGNAME_64 = 0x80406A13
 
+JS_EVENT_BUTTON = 0x01
 JS_EVENT_AXIS = 0x02
 JS_EVENT_INIT = 0x80
 JS_EVENT_STRUCT = struct.Struct("IhBB")
@@ -53,6 +54,7 @@ class ControlCommand:
     connected: bool = True
     brake_override_active: bool = False
     estop_active: bool = False
+    speed_mode_req: bool = False  # Driver request for closed-loop speed mode
 
     @property
     def steer_pct(self) -> float:
@@ -127,6 +129,7 @@ def compute_control_command(
     steering_center_offset: int = 0,
     connected: bool = True,
     estop_active: bool = False,
+    speed_mode_req: bool = False,
 ) -> ControlCommand:
     """Computes normalized command and applies safety interlocks (E-Stop, Brake Override)."""
     if not connected:
@@ -140,6 +143,7 @@ def compute_control_command(
             connected=False,
             brake_override_active=False,
             estop_active=estop_active,
+            speed_mode_req=speed_mode_req,
         )
 
     steer = normalize_bipolar_axis(
@@ -179,6 +183,7 @@ def compute_control_command(
         connected=True,
         brake_override_active=bos_active,
         estop_active=estop_active,
+        speed_mode_req=speed_mode_req,
     )
 
 
@@ -218,6 +223,7 @@ class WheelInputReader:
         self.num_buttons: int = 0
         self.steering_center_offset: int = 0
         self.estop_active: bool = False
+        self.speed_mode_req: bool = False
 
         self._tracked_axes = (cfg.steering_axis, cfg.throttle_axis, cfg.brake_axis)
         self._raw_axes: Dict[int, int] = {
@@ -272,8 +278,13 @@ class WheelInputReader:
         self.estop_active = not self.estop_active
         return self.estop_active
 
+    def toggle_speed_mode(self) -> bool:
+        """Flips the closed-loop speed-mode request (the ECUs switch only at standstill)."""
+        self.speed_mode_req = not self.speed_mode_req
+        return self.speed_mode_req
+
     def poll(self) -> bool:
-        """Drains all pending kernel events in batches. Returns True if a tracked axis changed."""
+        """Drains all pending kernel events in batches. Returns True if a tracked axis or the mode button changed."""
         if not self._connected or self.fd < 0:
             return False
 
@@ -290,6 +301,11 @@ class WheelInputReader:
                 for _, value, ev_type, number in JS_EVENT_STRUCT.iter_unpack(
                     memoryview(chunk)[:usable_len]
                 ):
+                    if ev_type == JS_EVENT_BUTTON:  # real press/release only, not INIT state
+                        if number == self.cfg.mode_button and value == 1:
+                            self.toggle_speed_mode()
+                            updated = True
+                        continue
                     if (ev_type & ~JS_EVENT_INIT) != JS_EVENT_AXIS:
                         continue
                     # Linux joydev emits synthetic -32767 on JS_EVENT_INIT before
@@ -318,6 +334,7 @@ class WheelInputReader:
             steering_center_offset=self.steering_center_offset,
             connected=self._connected,
             estop_active=self.estop_active,
+            speed_mode_req=self.speed_mode_req,
         )
 
     def close(self) -> None:
