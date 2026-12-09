@@ -6,9 +6,9 @@
   *  [FreeRTOS Tasks]
   *   1. CanRxDispatchTask  (Prio 3, event): Dispatches incoming CAN frames:
   *        - 0x050 (ECU_STATUS)  -> Ignition gate, motor enable / immediate E-Stop cut
-  *        - 0x101 (WHEEL_STEER) -> Steering servo update (only when ignition ON)
-  *        - 0x102 (PEDAL_ACCEL) -> Accel pedal target (only when ignition ON)
-  *        - 0x103 (PEDAL_BRAKE) -> Brake pedal & emergency immediate stop
+  *        - 0x101 (PEDAL_BRAKE) -> Brake pedal & emergency immediate stop
+  *        - 0x102 (WHEEL_STEER) -> Steering servo update (only when ignition ON)
+  *        - 0x103 (PEDAL_ACCEL) -> Accel pedal target (only when ignition ON)
   *   2. DriveControlTask   (Prio 3, 20ms) : TIM2 encoder sampling, pedal physics,
   *                                          open-loop PWM ramp or closed-loop PI speed
   *                                          control, servo slew, B1 local E-Stop, and
@@ -386,7 +386,7 @@ void MotorController_RTOS_InitAndStart(void)
   __HAL_UART_ENABLE_IT(&huart2, UART_IT_RXNE);
 
   UartLog_Printf("\r\n=== FreeRTOS Motor/Servo Control ECU (CAN PA11/PA12 @ 500kbps) ===\r\n");
-  UartLog_Printf("CAN IDs: 0x050=Status, 0x101=Wheel->Servo, 0x102=Accel->SpeedUp, 0x103=Brake->SpeedDown\r\n");
+  UartLog_Printf("CAN IDs: 0x050=Status, 0x101=Brake->SpeedDown, 0x102=Wheel->Servo, 0x103=Accel->SpeedUp\r\n");
 
   (void)xTaskCreate(CanRxDispatchTask,   "CanRx",    256U, NULL, 3U, NULL);
   (void)xTaskCreate(DriveControlTask,    "DriveCtl", 256U, NULL, 3U, NULL);

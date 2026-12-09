@@ -80,9 +80,9 @@
 | ID | 메시지 | 송신 → 수신 | DLC | 주기 | 신호 |
 |---|---|---|---:|---|---|
 | `0x050` | `ECU_STATUS` | Input → Motor | 4 | 50 ms + 상태 변화 시 | `EcuState`, `MotorEnable`, `JetsonLinkOk`, `HwEstopActive`, `JetsonEstop`, `AliveCnt` |
-| `0x101` | `WHEEL_STEER` | Input → Motor | 4 | 이벤트 | `SteerPct` (0.1 %, 부호), `MotorEnable`, `Seq` |
-| `0x102` | `PEDAL_ACCEL` | Input → Motor | 4 | 이벤트 | `AccelPct` (0.1 %), `MotorEnable`, `Seq` |
-| `0x103` | `PEDAL_BRAKE` | Input → Motor | 4 | 이벤트 | `BrakePct` (0.1 %), `Emergency`, `Seq` |
+| `0x101` | `PEDAL_BRAKE` | Input → Motor | 4 | 이벤트 | `BrakePct` (0.1 %), `Emergency`, `Seq` |
+| `0x102` | `WHEEL_STEER` | Input → Motor | 4 | 이벤트 | `SteerPct` (0.1 %, 부호), `MotorEnable`, `Seq` |
+| `0x103` | `PEDAL_ACCEL` | Input → Motor | 4 | 이벤트 | `AccelPct` (0.1 %), `MotorEnable`, `Seq` |
 | `0x200` | `MOTOR_FEEDBACK` | Motor → Input | 6 | 100 ms | `Rpm` (0.1 rpm, 부호), `PwmPct`, `SteerPct`, `ServoUs` |
 
 `python3 can/test_dbc.py`는 펌웨어 헤더(`can_proto.h`)를 호스트 gcc로 컴파일해 만든 실제 페이로드 바이트를 DBC 정의로 디코딩하여 일치하는지 검증합니다(표준 라이브러리만 사용, `cantools`가 설치되어 있으면 함께 검증). 헤더를 바꾸면 DBC도 함께 갱신하세요.

@@ -9,8 +9,8 @@
   *   2. CanTxTask       (Prio 3, event): Pumps queued CAN frames to bxCAN mailboxes
   *   3. SerialBridgeTask(Prio 2, event): Parses split USB 'W'/'A'/'B'/'S' frames;
   *                                       All CAN comms require ignition ON (ECU != OFF),
-  *                                       Wheel (0x101) active when ignition ON,
-  *                                       Accel/Brake (0x102/0x103) gated by RUN
+  *                                       Wheel (0x102) active when ignition ON,
+  *                                       Accel/Brake (0x103/0x101) gated by RUN
   *   4. TelemetryTask   (Prio 1, 50ms) : Binary 'T' telemetry frames (20 Hz) on UART2,
   *                                       plus a text status line every 400ms
   ******************************************************************************

@@ -95,12 +95,12 @@ def make_tables():
           [0.15, 0.33, 0.52])
 
     table("t03_can_messages.png", "CAN 메시지 (500 kbps, 11-bit 표준 ID)",
-          "ID가 작을수록 중재에서 이김 = 우선순위 높음 · 정의: can_proto.h (두 보드 동일) · can/can_rtos.dbc",
+          "ID가 작을수록 중재에서 이김 = 우선순위 높음 (상태 > 멈춤 > 방향 > 가속 > 모니터링) · 정의: can_proto.h (두 보드 동일) · can/can_rtos.dbc",
           ["ID", "이름", "송신 → 수신", "길이", "주기", "내용"],
           [["0x050", "ECU_STATUS", "Input → Motor", "4 B", "50 ms", "ECU 상태, 모터 허가, 비상정지·모드 플래그, 하트비트"],
-           ["0x101", "WHEEL_STEER", "Input → Motor", "4 B", "변화 시 (≤100 Hz)", "조향 −1000~+1000 ‰"],
-           ["0x102", "PEDAL_ACCEL", "Input → Motor", "4 B", "변화 시 (≤100 Hz)", "악셀 0~1000 ‰, 모터 허가"],
-           ["0x103", "PEDAL_BRAKE", "Input → Motor", "4 B", "변화 시 (≤100 Hz)", "브레이크 0~1000 ‰, 긴급 플래그"],
+           ["0x101", "PEDAL_BRAKE", "Input → Motor", "4 B", "변화 시 (≤100 Hz)", "브레이크 0~1000 ‰, 긴급 플래그"],
+           ["0x102", "WHEEL_STEER", "Input → Motor", "4 B", "변화 시 (≤100 Hz)", "조향 −1000~+1000 ‰"],
+           ["0x103", "PEDAL_ACCEL", "Input → Motor", "4 B", "변화 시 (≤100 Hz)", "악셀 0~1000 ‰, 모터 허가"],
            ["0x200", "MOTOR_FEEDBACK", "Motor → Input", "8 B", "100 ms", "RPM, PWM, 조향, 서보 µs, 모드·고장, 목표 RPM"]],
           [0.08, 0.15, 0.13, 0.07, 0.15, 0.42], hl_rows=(0,))
 
@@ -140,9 +140,9 @@ def make_tables():
 
 def byte_layout():
     msgs = [("0x050 ECU_STATUS", [("ecu_state", 1, "v"), ("motor_enable", 1, "v"), ("flags", 1, "f"), ("alive_cnt", 1, "c")]),
-            ("0x101 WHEEL_STEER", [("steer_permille  int16", 2, "v"), ("flags", 1, "f"), ("seq", 1, "c")]),
-            ("0x102 PEDAL_ACCEL", [("accel_permille  uint16", 2, "v"), ("flags", 1, "f"), ("seq", 1, "c")]),
-            ("0x103 PEDAL_BRAKE", [("brake_permille  uint16", 2, "v"), ("flags", 1, "f"), ("seq", 1, "c")]),
+            ("0x101 PEDAL_BRAKE", [("brake_permille  uint16", 2, "v"), ("flags", 1, "f"), ("seq", 1, "c")]),
+            ("0x102 WHEEL_STEER", [("steer_permille  int16", 2, "v"), ("flags", 1, "f"), ("seq", 1, "c")]),
+            ("0x103 PEDAL_ACCEL", [("accel_permille  uint16", 2, "v"), ("flags", 1, "f"), ("seq", 1, "c")]),
             ("0x200 MOTOR_FEEDBACK", [("rpm_x10  int16", 2, "v"), ("pwm_pct", 1, "v"), ("steer_pct", 1, "v"),
                                       ("servo_us  uint16", 2, "v"), ("flags", 1, "f"), ("target_rpm / 2", 1, "v")])]
     colors = {"v": "#dbe9fb", "f": "#fde3d3", "c": "#e6e6e6"}
@@ -341,7 +341,7 @@ HAL_CAN_ActivateNotification(&hcan1, CAN_IT_RX_FIFO0_MSG_PENDING | CAN_IT_TX_MAI
 
     code("c05_can_message.png", "⑤ CAN 메시지 정의와 송신: 구조체 하나를 두 보드가 공유",
          "can_proto.h (두 보드 바이트 단위 동일) · Input_Controller/Core/Src/can_bus.c", r'''
-#define CAN_ID_PEDAL_ACCEL  0x102U          /* can_proto.h */
+#define CAN_ID_PEDAL_ACCEL  0x103U          /* can_proto.h */
 
 typedef struct __attribute__((packed))
 {
@@ -520,7 +520,7 @@ def make_architecture():
     for dy in (0.09, -0.09):
         ax.plot([7.0, 9.5], [4.9 + dy, 4.9 + dy], color="#424242", lw=3)
     ax.text(8.25, 5.35, "CAN 500 kbps", ha="center", fontsize=12, fontweight="bold")
-    ax.text(8.25, 4.35, "→ 0x050 상태 · 0x101~0x103 조향/악셀/브레이크\n← 0x200 RPM·PWM·모드 피드백",
+    ax.text(8.25, 4.35, "→ 0x050 상태 · 0x101~0x103 브레이크/조향/악셀\n← 0x200 RPM·PWM·모드 피드백",
             ha="center", va="top", fontsize=9.5, color="#333", linespacing=1.5)
     ax.plot([5.5, 5.7], [4.9, 4.9], color="#424242", lw=2.5)
     ax.plot([10.8, 11.0], [4.9, 4.9], color="#424242", lw=2.5)

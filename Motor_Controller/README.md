@@ -106,7 +106,7 @@
 </p>
 
 - **기본 캘리브레이션**: 좌 끝 `1280 μs` · 중앙 `1850 μs` · 우 끝 `2280 μs` · 절대 클램프 `700 ~ 2300 μs`
-- **시동 연동 동작**: 시동 ON(`s_ecu_state != ECU_OFF`) 상태에서만 `0x101` 조향 지령을 반영하며, `ECU_OFF` 또는 CAN 워치독 만료 시 `MotorActuators_HoldSteering()`으로 현재 각도를 고정합니다.
+- **시동 연동 동작**: 시동 ON(`s_ecu_state != ECU_OFF`) 상태에서만 `0x102` 조향 지령을 반영하며, `ECU_OFF` 또는 CAN 워치독 만료 시 `MotorActuators_HoldSteering()`으로 현재 각도를 고정합니다.
 - **실시간 UART2 트림 및 디버그 키** (`115200 8N1`, 시동 ON 시 즉시 반영):
   - `,` / `.`: 조향 중심 트림 `-10 μs` / `+10 μs` 미세 조정 (범위 `±300 μs`)
   - `c` / `C`: 트림 오프셋 `0 μs` 초기화
@@ -124,7 +124,7 @@
 
 | 태스크명 | 우선순위 | 주기 / 트리거 | 스택 | 주요 역할 |
 |---|---:|---|---:|---|
-| `CanRxDispatchTask` | **3 (최고)** | Event (`s_canRxQueue`) | 256 W | `0x050`, `0x101`, `0x102`, `0x103` CAN 프레임 수신·파싱 및 시동/비상 상태 분배 |
+| `CanRxDispatchTask` | **3 (최고)** | Event (`s_canRxQueue`) | 256 W | `0x050`, `0x102`, `0x103`, `0x101` CAN 프레임 수신·파싱 및 시동/비상 상태 분배 |
 | `DriveControlTask` | **3 (최고)** | 20 ms (`50 Hz`) | 256 W | `TIM2` 엔코더 샘플링(100 ms 윈도우 RPM), `B1` 로컬 E-Stop, UART 트림 키, 300 ms CAN 워치독, 주행 모드 전환, 종방향 동역학 + 개루프 램프 / 폐루프 PI(`TIM4`), 서보 슬루(`TIM3`) |
 | `EncoderFeedbackTask` | **2** | 100 ms (`10 Hz`) | 256 W | 시동 ON 시 `0x200` 송신(RPM·PWM·모드·목표 RPM), `LD2` 상태 점멸, 400 ms `[MOTOR_ECU]` 로그 |
 
@@ -146,9 +146,9 @@
 | CAN ID | 방향 | 역할 및 안전 동작 |
 |---|---|---|
 | `0x050` (`ECU_STATUS`) | RX | `ECU_OFF` 수신 시 전체 잠금; `motor_enable == 0` 시 구동 즉시 차단; `motor_enable == 1` 수신 시 로컬 `B1` E-Stop 해제; `flags` bit3 `ECU_FLAG_SPEED_MODE` = 폐루프 요청(정지 시에만 전환) |
-| `0x101` (`WHEEL_STEER`) | RX | **시동 ON(`ecu_state != OFF`)** 상태에서만 앞바퀴 조향 목표 갱신 (`-1000..+1000‰`) |
-| `0x102` (`PEDAL_ACCEL`) | RX | `ECU_RUN` 상태에서 악셀 답력(`0..1000‰`) 반영 (미입력 시 엔진 브레이크 감속) |
-| `0x103` (`PEDAL_BRAKE`) | RX | 브레이크 답력(`0..1000‰`) 반영; `EMERGENCY` 플래그(bit0) 수신 시 시동 상태 무관 즉시 모터 정지 |
+| `0x101` (`PEDAL_BRAKE`) | RX | 브레이크 답력(`0..1000‰`) 반영; `EMERGENCY` 플래그(bit0) 수신 시 시동 상태 무관 즉시 모터 정지 |
+| `0x102` (`WHEEL_STEER`) | RX | **시동 ON(`ecu_state != OFF`)** 상태에서만 앞바퀴 조향 목표 갱신 (`-1000..+1000‰`) |
+| `0x103` (`PEDAL_ACCEL`) | RX | `ECU_RUN` 상태에서 악셀 답력(`0..1000‰`) 반영 (미입력 시 엔진 브레이크 감속) |
 | `0x200` (`MOTOR_FEEDBACK`, DLC 8) | TX | 시동 ON & CAN 워치독 정상 시 **100 ms**마다 `rpm_x10`, `pwm_pct`, `steer_pct`, `servo_us`, `flags`(bit0 = 실제 폐루프 동작 중, bit1 = 걸림/엔코더 고장으로 모터 차단), `target_rpm_div2`(목표 RPM / 2) 역전송 |
 
 ### UART2 텔레메트리 출력 예시 (400 ms 주기)

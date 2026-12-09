@@ -65,10 +65,11 @@ extern "C" {
  * 2. CAN Bus Protocol (Input_Controller <-> Motor_Controller, 500 kbps, PA11/PA12)
  *    Standard 11-bit IDs (Lower ID = Higher Hardware Arbitration Priority)
  * ============================================================================ */
+/* Lower ID wins arbitration: safety state > stop > direction > go > monitoring */
 #define CAN_ID_ECU_STATUS           0x050U  /* DLC=4: ECU State & Motor Enable */
-#define CAN_ID_WHEEL_STEER          0x101U  /* DLC=4: Wheel Steering (-1000..+1000) */
-#define CAN_ID_PEDAL_ACCEL          0x102U  /* DLC=4: Accel Pedal    (0..1000) */
-#define CAN_ID_PEDAL_BRAKE          0x103U  /* DLC=4: Brake Pedal    (0..1000) */
+#define CAN_ID_PEDAL_BRAKE          0x101U  /* DLC=4: Brake Pedal    (0..1000) */
+#define CAN_ID_WHEEL_STEER          0x102U  /* DLC=4: Wheel Steering (-1000..+1000) */
+#define CAN_ID_PEDAL_ACCEL          0x103U  /* DLC=4: Accel Pedal    (0..1000) */
 #define CAN_ID_MOTOR_FEEDBACK       0x200U  /* DLC=8: Motor -> Input Feedback */
 
 #define ECU_FLAG_JETSON_LINK_OK     0x01U

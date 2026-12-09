@@ -6,8 +6,8 @@
   *          - USB Serial 3-Channel Split Receiver ('W' Wheel, 'A' Accel, 'B' Brake, 'S' Sys)
   *          - Ignition-gated CAN1 Transmitter (PA11=CAN_RX, PA12=CAN_TX @ 500 kbps)
   *            * Ignition OFF (ECU_OFF): All CAN communication halted
-  *            * Wheel (0x101): Forwarded only when ignition is ON (ECU != OFF)
-  *            * Accel/Brake (0x102/0x103): Gated by ECU_RUN state
+  *            * Wheel (0x102): Forwarded only when ignition is ON (ECU != OFF)
+  *            * Accel/Brake (0x103/0x101): Gated by ECU_RUN state
   ******************************************************************************
   */
 #ifndef INPUT_CONTROLLER_H
