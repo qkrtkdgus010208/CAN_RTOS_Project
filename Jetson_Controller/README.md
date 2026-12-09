@@ -183,6 +183,7 @@ python3 drive_controller.py --csv                        # logs/drive_20261209_1
 python3 plot_log.py logs/drive_20261209_140000.csv       # 같은 이름의 .png 저장 (pedal / PWM / RPM 3단)
 python3 plot_log.py logs/drive_20261209_140000.csv --t0 5 --t1 15 --show   # 5~15초 확대, 창으로 보기
 python3 compare_profile.py logs/drive_20261209_165137.csv   # --profile 로그: 단계별 개루프/폐루프 겹친 그래프 + 지표 표
+python3 series_summary.py "8V 전=logs/a.csv" "9V 전=logs/b.csv" ...   # 조건별(전압·윤활) 여러 --profile 로그 → 정상 상태 RPM·PWM 막대 비교 (logs/series_summary.png)
 ```
 
 **개루프 vs 폐루프 비교 시험 (통제 조건)**: 바퀴를 띄우고 전압을 고정한 뒤 `python3 drive_controller.py --profile step --profile-repeat 2` → `p`로 시동. 시동이 RUN이 되면 자동으로 시작하며, 모드 전환은 정지 상태에서 Motor ECU가 실제로 전환된 것을 확인한 뒤 진행합니다. `SPACE`(Jetson E-Stop), 실제 브레이크 페달(≥ 10 %), 휠 분리, ECU가 RUN을 벗어나거나 텔레메트리가 0.5 s 이상 끊기면 **즉시 중단**하고 운전자에게 제어를 돌려준 뒤 안전 정지합니다.
