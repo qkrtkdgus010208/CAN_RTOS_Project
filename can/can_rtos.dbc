@@ -26,6 +26,11 @@ BO_ 80 ECU_STATUS: 4 INPUT_ECU
  SG_ SpeedMode : 19|1@1+ (1,0) [0|1] "" MOTOR_ECU
  SG_ AliveCnt : 24|8@1+ (1,0) [0|255] "" MOTOR_ECU
 
+BO_ 257 PEDAL_BRAKE: 4 INPUT_ECU
+ SG_ BrakePct : 0|16@1+ (0.1,0) [0|100] "%" MOTOR_ECU
+ SG_ Emergency : 16|1@1+ (1,0) [0|1] "" MOTOR_ECU
+ SG_ Seq : 24|8@1+ (1,0) [0|255] "" MOTOR_ECU
+
 BO_ 258 WHEEL_STEER: 4 INPUT_ECU
  SG_ SteerPct : 0|16@1- (0.1,0) [-100|100] "%" MOTOR_ECU
  SG_ MotorEnable : 16|1@1+ (1,0) [0|1] "" MOTOR_ECU
@@ -34,11 +39,6 @@ BO_ 258 WHEEL_STEER: 4 INPUT_ECU
 BO_ 259 PEDAL_ACCEL: 4 INPUT_ECU
  SG_ AccelPct : 0|16@1+ (0.1,0) [0|100] "%" MOTOR_ECU
  SG_ MotorEnable : 16|1@1+ (1,0) [0|1] "" MOTOR_ECU
- SG_ Seq : 24|8@1+ (1,0) [0|255] "" MOTOR_ECU
-
-BO_ 257 PEDAL_BRAKE: 4 INPUT_ECU
- SG_ BrakePct : 0|16@1+ (0.1,0) [0|100] "%" MOTOR_ECU
- SG_ Emergency : 16|1@1+ (1,0) [0|1] "" MOTOR_ECU
  SG_ Seq : 24|8@1+ (1,0) [0|255] "" MOTOR_ECU
 
 BO_ 512 MOTOR_FEEDBACK: 8 MOTOR_ECU
@@ -51,7 +51,7 @@ BO_ 512 MOTOR_FEEDBACK: 8 MOTOR_ECU
  SG_ TargetRpm : 56|8@1+ (2,0) [0|510] "rpm" INPUT_ECU
 
 
-CM_ "CAN_RTOS drive-by-wire bus (500 kbps). Source of truth: Core/Inc/can_proto.h (identical in Input_Controller and Motor_Controller). All payloads are packed little-endian structs.";
+CM_ "CAN_RTOS drive-by-wire bus (500 kbps). Source of truth: Core/Inc/can_proto.h (identical in Input_Controller and Motor_Controller). All payloads are packed little-endian structs. GenMsgDelayTime = minimum gap between event sends; RxTimeoutMs = receiver timeout (Motor_Controller 300 ms CAN watchdog on any command frame, Input_Controller 300 ms 0x200 freshness).";
 CM_ BU_ INPUT_ECU "Input_Controller (STM32F103RB): ECU state machine, USB->CAN gateway. Silent on the bus while ECU_OFF except one shutdown burst.";
 CM_ BU_ MOTOR_ECU "Motor_Controller (STM32F103RB): steering servo + L298N DC motor. 300 ms CAN watchdog locks actuators.";
 CM_ BO_ 80 "CanEcuStatusPayload_t. Heartbeat every 50 ms while ignition ON, plus immediately on state change.";
@@ -62,13 +62,13 @@ CM_ SG_ 80 HwEstopActive "ECU_FLAG_HW_ESTOP_ACTIVE (flags bit1): physical E-Stop
 CM_ SG_ 80 JetsonEstop "ECU_FLAG_JETSON_ESTOP (flags bit2): Jetson software E-Stop.";
 CM_ SG_ 80 SpeedMode "ECU_FLAG_SPEED_MODE (flags bit3): closed-loop PI speed mode granted. Granted only at standstill in RUN; cleared on any non-drivable state.";
 CM_ SG_ 80 AliveCnt "Rolling counter 0..255.";
-CM_ BO_ 258 "CanWheelPayload_t. Event-driven from USB 'W' packets; forwarded in any ignition-ON state.";
+CM_ BO_ 258 "CanWheelPayload_t. Forwarded from USB 'W' packets in any ignition-ON state: on change (>= 10 ms apart) and a 40 ms keepalive.";
 CM_ SG_ 258 SteerPct "steer_permille: -1000 (left) .. +1000 (right).";
 CM_ SG_ 258 MotorEnable "CAN_CTRL_FLAG_MOTOR_ENABLE (flags bit0).";
-CM_ BO_ 259 "CanAccelPayload_t. Event-driven from USB 'A' packets; only in RUN. Forced 0 on E-Stop / link loss / shutdown.";
+CM_ BO_ 259 "CanAccelPayload_t. Forwarded from USB 'A' packets only in RUN: on change (>= 10 ms apart) and a 40 ms keepalive. Forced 0 (queue front) on E-Stop / link loss / shutdown.";
 CM_ SG_ 259 AccelPct "accel_permille 0..1000.";
 CM_ SG_ 259 MotorEnable "CAN_CTRL_FLAG_MOTOR_ENABLE (flags bit0).";
-CM_ BO_ 257 "CanBrakePayload_t. Event-driven from USB 'B' packets; only in RUN. Forced 1000 + Emergency on E-Stop / link loss / shutdown.";
+CM_ BO_ 257 "CanBrakePayload_t. Forwarded from USB 'B' packets only in RUN: on change (>= 10 ms apart) and a 40 ms keepalive. Forced 1000 + Emergency (queue front) on E-Stop / link loss / shutdown.";
 CM_ SG_ 257 BrakePct "brake_permille 0..1000.";
 CM_ SG_ 257 Emergency "CAN_BRAKE_FLAG_EMERGENCY (flags bit0).";
 CM_ BO_ 512 "CanMotorFeedbackPayload_t. Every 100 ms while ignition ON; suppressed in ECU_OFF and on CAN watchdog timeout.";
@@ -82,14 +82,29 @@ CM_ SG_ 512 TargetRpm "target_rpm_div2: closed-loop target RPM / 2 (0 in open lo
 
 BA_DEF_ BO_ "GenMsgCycleTime" INT 0 10000;
 BA_DEF_ BO_ "GenMsgSendType" ENUM "Cyclic","Event","CyclicAndEvent";
+BA_DEF_ BO_ "GenMsgDelayTime" INT 0 10000;
+BA_DEF_ BO_ "RxTimeoutMs" INT 0 10000;
 BA_DEF_DEF_ "GenMsgCycleTime" 0;
 BA_DEF_DEF_ "GenMsgSendType" "Event";
-BA_ "GenMsgCycleTime" BO_ 80 50;
+BA_DEF_DEF_ "GenMsgDelayTime" 0;
+BA_DEF_DEF_ "RxTimeoutMs" 0;
 BA_ "GenMsgSendType" BO_ 80 2;
-BA_ "GenMsgSendType" BO_ 258 1;
-BA_ "GenMsgSendType" BO_ 259 1;
-BA_ "GenMsgSendType" BO_ 257 1;
-BA_ "GenMsgCycleTime" BO_ 512 100;
+BA_ "GenMsgCycleTime" BO_ 80 50;
+BA_ "RxTimeoutMs" BO_ 80 300;
+BA_ "GenMsgSendType" BO_ 257 2;
+BA_ "GenMsgCycleTime" BO_ 257 40;
+BA_ "GenMsgDelayTime" BO_ 257 10;
+BA_ "RxTimeoutMs" BO_ 257 300;
+BA_ "GenMsgSendType" BO_ 258 2;
+BA_ "GenMsgCycleTime" BO_ 258 40;
+BA_ "GenMsgDelayTime" BO_ 258 10;
+BA_ "RxTimeoutMs" BO_ 258 300;
+BA_ "GenMsgSendType" BO_ 259 2;
+BA_ "GenMsgCycleTime" BO_ 259 40;
+BA_ "GenMsgDelayTime" BO_ 259 10;
+BA_ "RxTimeoutMs" BO_ 259 300;
 BA_ "GenMsgSendType" BO_ 512 0;
+BA_ "GenMsgCycleTime" BO_ 512 100;
+BA_ "RxTimeoutMs" BO_ 512 300;
 
 VAL_ 80 EcuState 4 "FAULT" 3 "WAIT_RESTART" 2 "ESTOP" 1 "RUN" 0 "OFF" ;

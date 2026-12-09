@@ -77,13 +77,17 @@
 
 모든 CAN 메시지·신호(ID, 비트 위치, 부호, 배율, 단위, 주기, `EcuState` 값 정의)를 표준 DBC 형식으로 정의했습니다. SavvyCAN, CANoe, Python `cantools` 등에서 그대로 불러와 버스를 해석할 수 있습니다.
 
-| ID | 메시지 | 송신 → 수신 | DLC | 주기 | 신호 |
-|---|---|---|---:|---|---|
-| `0x050` | `ECU_STATUS` | Input → Motor | 4 | 50 ms + 상태 변화 시 | `EcuState`, `MotorEnable`, `JetsonLinkOk`, `HwEstopActive`, `JetsonEstop`, `AliveCnt` |
-| `0x101` | `PEDAL_BRAKE` | Input → Motor | 4 | 이벤트 | `BrakePct` (0.1 %), `Emergency`, `Seq` |
-| `0x102` | `WHEEL_STEER` | Input → Motor | 4 | 이벤트 | `SteerPct` (0.1 %, 부호), `MotorEnable`, `Seq` |
-| `0x103` | `PEDAL_ACCEL` | Input → Motor | 4 | 이벤트 | `AccelPct` (0.1 %), `MotorEnable`, `Seq` |
-| `0x200` | `MOTOR_FEEDBACK` | Motor → Input | 6 | 100 ms | `Rpm` (0.1 rpm, 부호), `PwmPct`, `SteerPct`, `ServoUs` |
+| ID | 메시지 | 송신 → 수신 | DLC | 송신 방식 | 주기 | 수신 타임아웃 | 신호 |
+|---|---|---|---:|---|---|---|---|
+| `0x050` | `ECU_STATUS` | Input → Motor | 4 | 주기 + 이벤트 | 50 ms, 상태·모드 변화 시 즉시 | 300 ms | `EcuState`, `MotorEnable`, `JetsonLinkOk`, `HwEstopActive`, `JetsonEstop`, `SpeedMode`, `AliveCnt` |
+| `0x101` | `PEDAL_BRAKE` | Input → Motor | 4 | 주기 + 이벤트 | 40 ms, 변화 시 (최소 10 ms 간격) | 300 ms | `BrakePct` (0.1 %), `Emergency`, `Seq` |
+| `0x102` | `WHEEL_STEER` | Input → Motor | 4 | 주기 + 이벤트 | 40 ms, 변화 시 (최소 10 ms 간격) | 300 ms | `SteerPct` (0.1 %, 부호), `MotorEnable`, `Seq` |
+| `0x103` | `PEDAL_ACCEL` | Input → Motor | 4 | 주기 + 이벤트 | 40 ms, 변화 시 (최소 10 ms 간격) | 300 ms | `AccelPct` (0.1 %), `MotorEnable`, `Seq` |
+| `0x200` | `MOTOR_FEEDBACK` | Motor → Input | 8 | 주기 | 100 ms | 300 ms | `Rpm` (0.1 rpm, 부호), `PwmPct`, `SteerPct`, `ServoUs`, `SpeedModeActive`, `StallFault`, `TargetRpm` (2 rpm) |
+
+- 0x101~0x103의 40 ms 주기는 Jetson의 유지 신호(`keepalive_hz` 25 Hz)이고, 10 ms 최소 간격은 `max_channel_hz` 100 Hz입니다. Input은 받은 USB 패킷을 그대로 CAN 프레임으로 바꿔 보냅니다.
+- 수신 타임아웃: Motor는 명령 프레임이 300 ms 동안 없으면 모터를 정지하고 서보를 고정합니다(CAN 워치독). Input은 0x200이 300 ms 동안 없으면 모터 연결 끊김으로 표시합니다.
+- DBC에서는 `GenMsgSendType`, `GenMsgCycleTime`, `GenMsgDelayTime`(최소 간격), `RxTimeoutMs`(수신 타임아웃) 속성으로 정의했습니다.
 
 `python3 can/test_dbc.py`는 펌웨어 헤더(`can_proto.h`)를 호스트 gcc로 컴파일해 만든 실제 페이로드 바이트를 DBC 정의로 디코딩하여 일치하는지 검증합니다(표준 라이브러리만 사용, `cantools`가 설치되어 있으면 함께 검증). 헤더를 바꾸면 DBC도 함께 갱신하세요.
 

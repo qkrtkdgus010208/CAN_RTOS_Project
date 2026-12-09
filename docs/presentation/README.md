@@ -13,7 +13,7 @@
 | 5 | ISR과 Task 분리 | `code/c02_isr_to_queue.png` | ISR은 큐에 넣기만 → 인터럽트 짧게, 처리는 Task |
 | 6 | 50 Hz 제어 Task | `code/c03_periodic_task.png` | 매 주기 안전 판단(워치독, 허가)이 먼저, 그다음 구동 |
 | 7 | CAN 메시지 | `tables/t03_can_messages.png` | ID = 우선순위 (상태 0x050이 가장 높음) |
-| 8 | 페이로드 구조 | `tables/t04_can_layout.png`, `code/c05_can_message.png` | 구조체 하나를 두 보드가 공유, DBC로 검증 |
+| 8 | 페이로드 구조 | `tables/t04_can_layout.png`, `code/c05_can_message.png`, `tables/t08_can_signals.png` | 구조체 하나를 두 보드가 공유, DBC로 검증 |
 | 9 | CAN 설정 | `code/c04_can_init.png`, `tables/t07_bus_load.png` | 500 kbps 비트 타이밍 계산, 버스 부하 2~6 % |
 | 10 | 상태 머신 | `diagrams/d01_fsm.png`, `tables/t05_fsm_states.png` | 판정 우선순위, 재시작 래치 |
 | 11 | FSM 코드 | `code/c06_fsm.png` | decide_state 6줄 = 상태 우선순위 |

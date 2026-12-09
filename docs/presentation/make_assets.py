@@ -49,10 +49,11 @@ def table(name, title, note, header, rows, widths, hl_cols=(), hl_rows=(), fs=12
     t.auto_set_font_size(False)
     t.set_fontsize(fs)
     t.scale(1, 2.0)
+    tall = {r + 1 for r, row in enumerate(rows) if any("\n" in str(v) for v in row)}
     for (r, c), cell in t.get_celld().items():
         cell.set_edgecolor("#d0d0d0")
         txt = cell.get_text()
-        if "\n" in txt.get_text():
+        if r in tall:
             cell.set_height(cell.get_height() * 1.6)
         if r == 0:
             cell.set_facecolor(HEAD_BG)
@@ -95,14 +96,31 @@ def make_tables():
           [0.15, 0.33, 0.52])
 
     table("t03_can_messages.png", "CAN 메시지 (500 kbps, 11-bit 표준 ID)",
-          "ID가 작을수록 중재에서 이김 = 우선순위 높음 (상태 > 멈춤 > 방향 > 가속 > 모니터링) · 정의: can_proto.h (두 보드 동일) · can/can_rtos.dbc",
-          ["ID", "이름", "송신 → 수신", "길이", "주기", "내용"],
-          [["0x050", "ECU_STATUS", "Input → Motor", "4 B", "50 ms", "ECU 상태, 모터 허가, 비상정지·모드 플래그, 하트비트"],
-           ["0x101", "PEDAL_BRAKE", "Input → Motor", "4 B", "변화 시 (≤100 Hz)", "브레이크 0~1000 ‰, 긴급 플래그"],
-           ["0x102", "WHEEL_STEER", "Input → Motor", "4 B", "변화 시 (≤100 Hz)", "조향 −1000~+1000 ‰"],
-           ["0x103", "PEDAL_ACCEL", "Input → Motor", "4 B", "변화 시 (≤100 Hz)", "악셀 0~1000 ‰, 모터 허가"],
-           ["0x200", "MOTOR_FEEDBACK", "Motor → Input", "8 B", "100 ms", "RPM, PWM, 조향, 서보 µs, 모드·고장, 목표 RPM"]],
-          [0.08, 0.15, 0.13, 0.07, 0.15, 0.42], hl_rows=(0,))
+          "ID가 작을수록 중재에서 이김 = 우선순위 높음 (상태 > 멈춤 > 방향 > 가속 > 모니터링) · 정의: can_proto.h · can/can_rtos.dbc",
+          ["ID", "이름", "송신 → 수신", "DLC", "송신 방식", "주기", "수신 타임아웃", "내용"],
+          [["0x050", "ECU_STATUS", "Input → Motor", "4", "주기 + 이벤트", "50 ms\n+ 상태 변화 즉시", "300 ms", "ECU 상태, 모터 허가,\n비상정지·모드, 하트비트"],
+           ["0x101", "PEDAL_BRAKE", "Input → Motor", "4", "주기 + 이벤트", "40 ms\n+ 변화 시 (≥10 ms)", "300 ms", "브레이크 0~1000 ‰,\n긴급 플래그"],
+           ["0x102", "WHEEL_STEER", "Input → Motor", "4", "주기 + 이벤트", "40 ms\n+ 변화 시 (≥10 ms)", "300 ms", "조향 −1000~+1000 ‰"],
+           ["0x103", "PEDAL_ACCEL", "Input → Motor", "4", "주기 + 이벤트", "40 ms\n+ 변화 시 (≥10 ms)", "300 ms", "악셀 0~1000 ‰, 모터 허가"],
+           ["0x200", "MOTOR_FEEDBACK", "Motor → Input", "8", "주기", "100 ms", "300 ms", "RPM, PWM, 조향, 서보,\n모드·고장, 목표 RPM"]],
+          [0.07, 0.13, 0.12, 0.05, 0.11, 0.15, 0.1, 0.27], hl_cols=(4, 5, 6), fs=11.5, row_h=0.6, w=14)
+
+    table("t08_can_signals.png", "CAN 신호 정의 (DBC, Intel 바이트 순서)",
+          "물리값 = 원시값 × Factor + Offset · 비트 위치는 리틀 엔디언(Intel) 기준 · can/can_rtos.dbc",
+          ["ID", "신호", "시작 비트", "길이", "부호", "Factor", "범위", "단위"],
+          [["0x050", "EcuState", "0", "8", "unsigned", "1", "0~4 (OFF…FAULT)", "-"],
+           ["0x050", "MotorEnable", "8", "8", "unsigned", "1", "0~1", "-"],
+           ["0x050", "JetsonLinkOk / HwEstop / JetsonEstop / SpeedMode", "16~19", "1 each", "unsigned", "1", "0~1", "-"],
+           ["0x050", "AliveCnt", "24", "8", "unsigned", "1", "0~255", "-"],
+           ["0x101", "BrakePct / Emergency / Seq", "0 / 16 / 24", "16 / 1 / 8", "unsigned", "0.1 / 1 / 1", "0~100 / 0~1 / 0~255", "%"],
+           ["0x102", "SteerPct / MotorEnable / Seq", "0 / 16 / 24", "16 / 1 / 8", "signed", "0.1 / 1 / 1", "−100~100 / 0~1 / 0~255", "%"],
+           ["0x103", "AccelPct / MotorEnable / Seq", "0 / 16 / 24", "16 / 1 / 8", "unsigned", "0.1 / 1 / 1", "0~100 / 0~1 / 0~255", "%"],
+           ["0x200", "Rpm", "0", "16", "signed", "0.1", "−3276.8~3276.7", "rpm"],
+           ["0x200", "PwmPct / SteerPct", "16 / 24", "8 / 8", "signed", "1", "−100~100", "%"],
+           ["0x200", "ServoUs", "32", "16", "unsigned", "1", "0~65535", "µs"],
+           ["0x200", "SpeedModeActive / StallFault", "48 / 49", "1 / 1", "unsigned", "1", "0~1", "-"],
+           ["0x200", "TargetRpm", "56", "8", "unsigned", "2", "0~510", "rpm"]],
+          [0.07, 0.3, 0.1, 0.09, 0.09, 0.09, 0.17, 0.06], fs=10.5, w=15)
 
     byte_layout()
 

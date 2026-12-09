@@ -14,6 +14,7 @@ cp $P/code/c03_periodic_task.png           $O/06_코드_50Hz_제어_Task.png
 cp $P/tables/t03_can_messages.png          $O/07_CAN_메시지_표.png
 cp $P/tables/t04_can_layout.png            $O/08a_CAN_바이트_배치.png
 cp $P/code/c05_can_message.png             $O/08b_코드_CAN_메시지_송신.png
+cp $P/tables/t08_can_signals.png           $O/08c_CAN_신호_정의.png
 cp $P/code/c04_can_init.png                $O/09a_코드_CAN_비트_타이밍.png
 cp $P/tables/t07_bus_load.png              $O/09b_CAN_버스_부하.png
 cp $P/diagrams/d01_fsm.png                 $O/10a_FSM_상태_전이도.png
