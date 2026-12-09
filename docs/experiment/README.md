@@ -23,7 +23,8 @@
 | `07_series_summary.png` | 4가지 조건의 정상 상태 RPM·PWM 요약 (`series_summary.py`) |
 | `08_grease_effect_9V_open_loop.png` | 9V 개루프 그리스 전/후 시간 응답 |
 | `09_table_grease_9V_open_loop.png` | 9V 개루프 그리스 전/후 표 |
-| `10_table_grease_PI.png` | PI 그리스 전/후 표 (8V, 9V) |
+| `10_table_grease_9V_PI.png` | 9V PI 그리스 전/후 표 (09번과 같은 형식) |
+| `11_table_grease_8V_PI.png` | 8V PI 그리스 전/후 표 |
 
 ## 결론
 
